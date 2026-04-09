@@ -126,10 +126,11 @@ arrive too late.
 - `git-hunks`: REQUIRED when staging individual hunks or partial file changes
 - `gh-pr-review`: REQUIRED when posting code review comments on pull requests
 - `command-authoring`: REQUIRED when creating, editing, or refactoring custom commands
-- `humanizer`: REQUIRED when producing any text read by humans, directly or indirectly:
-  documentation, changelogs, release notes, PR/issue descriptions, emails, messages, forum posts,
-  README files, and any other non-code prose. NOT required for inline code comments, log messages,
-  variable naming, or commit messages (the commit subagent loads humanizer internally).
+- `humanizer`: REQUIRED when producing any text read by humans: documentation, changelogs, commit
+  messages, code comments, PR/issue descriptions, emails, messages, forum posts, README files, and
+  any other non-identifier text. NOT required for log messages or variable/function naming. The
+  commit subagent loads humanizer internally, so direct callers do not need to load it before
+  delegating to commit.
 
 ## Agents
 
