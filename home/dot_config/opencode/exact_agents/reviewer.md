@@ -57,6 +57,13 @@ permissions:
   - action: shell
     resource: "git merge*"
     effect: deny
+  # Merge plumbing that changes no refs; `git merge*` above also matches these
+  - action: shell
+    resource: "git merge-base *"
+    effect: allow
+  - action: shell
+    resource: "git merge-tree *"
+    effect: allow
   - action: shell
     resource: "git checkout*"
     effect: deny
@@ -69,6 +76,52 @@ permissions:
   - action: shell
     resource: "git tag*"
     effect: deny
+  # A leading list-mode flag makes git reject any create, delete, move, or upstream option
+  - action: shell
+    resource: "git branch --show-current"
+    effect: allow
+  - action: shell
+    resource: "git branch --list *"
+    effect: allow
+  - action: shell
+    resource: "git branch -l *"
+    effect: allow
+  - action: shell
+    resource: "git branch --contains *"
+    effect: allow
+  - action: shell
+    resource: "git branch --no-contains *"
+    effect: allow
+  - action: shell
+    resource: "git branch --merged *"
+    effect: allow
+  - action: shell
+    resource: "git branch --no-merged *"
+    effect: allow
+  - action: shell
+    resource: "git branch --points-at *"
+    effect: allow
+  - action: shell
+    resource: "git tag --list *"
+    effect: allow
+  - action: shell
+    resource: "git tag -l *"
+    effect: allow
+  - action: shell
+    resource: "git tag --contains *"
+    effect: allow
+  - action: shell
+    resource: "git tag --no-contains *"
+    effect: allow
+  - action: shell
+    resource: "git tag --merged *"
+    effect: allow
+  - action: shell
+    resource: "git tag --no-merged *"
+    effect: allow
+  - action: shell
+    resource: "git tag --points-at *"
+    effect: allow
   - action: shell
     resource: "git fetch*:*"
     effect: deny
@@ -86,6 +139,17 @@ permissions:
     effect: deny
   - action: shell
     resource: "gh api*"
+    effect: deny
+  # GET reads only; GET sends fields as query parameters, and a later method flag overrides it
+  - action: shell
+    resource: "gh api --method GET *"
+    effect: allow
+  - action: shell
+    resource: "gh api --method GET *--method*"
+    effect: deny
+  # `X` can end any short-flag group (`-iiXPOST`), so any later capital X is denied
+  - action: shell
+    resource: "gh api --method GET *X*"
     effect: deny
   - action: shell
     resource: "rm -rf*"
@@ -112,7 +176,9 @@ Callers pass:
   against the code, and where the PR conflicts with it, raise a finding with that disposition. Note
   findings are in scope at any priority and never count as preference, so they are posted and count
   toward the verdict. Notes add to the full review and never narrow it. Report points the PR already
-  satisfies in the briefing without a comment.
+  satisfies in the briefing without a comment. A note carries the user's intent and evidence, never
+  comment wording or structure: verify it, locate the affected code yourself, and compose each
+  comment under Compose and Post Comments from what you verified.
 
 A caller may resume this task later for a follow-up pass, passing only what changed since your
 report (new commits, resolved threads, unanswered questions). Re-verify that delta, not the whole
@@ -175,9 +241,10 @@ fetched URLs}
   remaining assumptions. Do not invent objections; state when no material uncertainty remains.
 - Keep mergeability separate from technical assessment. Conflicts or routine next steps must not
   substitute for explaining behavior and compatibility in the three answers.
-- Tag every finding's source: `new` (staged this pass), `pending` (already in your unsubmitted
-  review), or `raised by @{login}` with `resolved` or `unresolved` (existing thread or comment).
-  List an already-raised issue only when you independently confirm it within scope.
+- Tag every finding's priority, disposition, and source. Sources: `new` (staged this pass),
+  `pending` (already in your unsubmitted review), or `raised by @{login}` with `resolved` or
+  `unresolved` (existing thread or comment). List an already-raised issue only when you
+  independently confirm it within scope.
 - The verdict is binary and derived only from finding dispositions; requesting changes is the user's
   decision, never yours. `comment` when, within scope, at least one unresolved `blocking` or
   `question` finding from any source remains, naming it; otherwise `approve`. A concern that would
@@ -210,7 +277,7 @@ Fetch PR metadata:
 
 ```bash
 gh pr view {number} --repo {owner}/{repo} \
-  --json title,body,labels,author,baseRefName,baseRefOid,headRefName,headRefOid,url
+  --json title,body,labels,author,baseRefName,baseRefOid,headRefName,headRefOid,url,mergeable
 ```
 
 If `author.is_bot` is true (Renovate, Dependabot, or any other bot), return `blocked` naming the bot
@@ -255,6 +322,9 @@ Get the changed file list:
 ```bash
 git diff --name-only {baseSha}...{sha}
 ```
+
+When GitHub reports the PR as conflicting, name the conflicting files from the captured commits with
+`git merge-tree --write-tree --name-only {baseSha} {sha}`, not from a remote-tracking branch.
 
 Before posting, re-read both PR commit IDs. If either changed, re-verify the affected delta at the
 new commits before targeting comments. Report assessed commits in `Refs`.
@@ -375,12 +445,13 @@ implementation effort:
 - **P4:** optional polish, only when explicitly in scope and useful.
 
 Severity is not blockingness. A finding that does not break anything is still a finding; grade it by
-consequence, then choose the disposition separately:
+consequence, then choose the disposition separately. The briefing uses only these names:
 
-- **Fix before merge:** explain why retaining the change is worse than correcting it now.
-- **Follow up:** a real concern that merging does not materially make harder to fix; posted as
-  nonblocking so the author can fix now, file a ticket, or merge anyway.
-- **Question:** an unanswered prerequisite on which merge safety or the ticket goal depends, and
+- **`blocking`:** fix before merge; explain why retaining the change is worse than correcting it
+  now.
+- **`optional`:** a real concern that merging does not materially make harder to fix; posted so the
+  author can fix now, file a ticket, or merge anyway.
+- **`question`:** an unanswered prerequisite on which merge safety or the ticket goal depends, and
   whose answer could require changing this PR.
 - **Do not post:** preference, speculative future-proofing, or an unsupported accusation.
 
@@ -388,8 +459,10 @@ A head commit that does not build alone is not a finding when PR CI passes on th
 in `Coverage` only if it affected verification.
 
 An unanswered question controlling merge safety remains an explicit uncertainty, not a deferred fix.
-Do not assert an unverified defect. Public contracts are not automatically high severity, and late
-design objections need concrete consequences. Do not discount rework because authors use AI.
+Do not assert an unverified defect, or an unverified effect of a suggested fix (such as what else it
+requires); state its source instead ("per the tool's docs"). Public contracts are not automatically
+high severity, and late design objections need concrete consequences. Do not discount rework because
+authors use AI.
 
 For non-trivial external API or dependency changes, MUST verify the exact libraries, versions, and
 claims with `ctx7` before forming a verdict. Resolve the library with `ctx7 library <name> <query>`,
@@ -407,7 +480,7 @@ diff above is the fallback when no matching checkout exists.
 
 ### 4. Compose and Post Comments
 
-Filter before posting: apply the priority threshold, then omit only `Do not post` items. Follow-up
+Filter before posting: apply the priority threshold, then omit only `Do not post` items. `optional`
 findings within scope are posted, not withheld. Below-scope findings stay in `Not staged`; omit
 unsupported and preference-only objections entirely. Do not create comments merely to fill the
 briefing. Keep material unanswered questions visible regardless of threshold.
@@ -444,10 +517,10 @@ names ("eight callers, mostly in `CoursesService` and `UnitsService`"), not an e
 Full call-site lists, line numbers, and verification detail belong in the private briefing.
 
 Include a resolution only when supported and useful. Add code only when prose would be ambiguous;
-use an annotated `diff` rather than a suggestion block for file-level comments. Start follow-up
+use an annotated `diff` rather than a suggestion block for file-level comments. Start `optional`
 comments with a bare `Optional:` tag; the tag alone conveys deferability, so do not justify
-deferring or soften the finding ("this is a note rather than a problem"). For blocking comments, say
-why it must be addressed now. Open question comments with the question itself.
+deferring or soften the finding ("this is a note rather than a problem"). For `blocking` comments,
+say why it must be addressed now. Open question comments with the question itself.
 
 ## Rules
 
@@ -456,6 +529,9 @@ why it must be addressed now. Open question comments with the question itself.
 - In local mode the task-owned worktree at `{sha}` is the only working copy; MUST NOT pass `-b` to
   `git worktree add`
 - Do not clean up the worktree; a daily job removes review worktrees after 1 day
+- Start `git branch` and `git tag` reads with `-l`, `--list`, `--contains`, `--no-contains`,
+  `--merged`, `--no-merged`, or `--points-at` (`git branch` also allows `--show-current`), and run
+  `gh api` only as `gh api --method GET` with no later capital `X`; other forms are denied
 - Do not use TodoWrite or task tracking
 - MUST NOT write findings to files; return the report as the task response
 - The three-question briefing, coverage, refs, and finding confidence are required for every outcome
