@@ -143,7 +143,8 @@ const GITHUB_TOOLS: Record<string, GitHubTool> = {
     },
   },
   diff: {
-    description: "Compare two refs.",
+    description:
+      "Compare two refs (tags, branches, or SHAs): commits and changed files between them.",
     arguments: ["repo", "base", "head"],
     positional: (input) => [input.repo, `${input.base}..${input.head}`],
     required: ["repo", "base", "head"],
@@ -228,7 +229,9 @@ const GITHUB_TOOLS: Record<string, GitHubTool> = {
     },
   },
   release: {
-    description: "List releases, or view one by tag.",
+    description:
+      "List releases, or view one by tag. A tag pushed without a GitHub release has no " +
+      "release notes; use research_github_changelog or research_github_diff for it.",
     arguments: ["repo", "tag"],
     required: ["repo"],
     properties: {
@@ -246,7 +249,7 @@ const GITHUB_TOOLS: Record<string, GitHubTool> = {
     required: ["repo", "pattern"],
     properties: {
       repo,
-      pattern: text("Regex unless fixed_strings"),
+      pattern: text("Regex unless fixed_strings; ripgrep syntax, PCRE with ref"),
       path: texts("Default repository root"),
       glob: texts(),
       type: texts("ripgrep file types"),
