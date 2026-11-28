@@ -85,9 +85,12 @@ and head SHAs. Never collapse CI-blocked or unknown assessments into this summar
 Use the merge method `dependency-prs` reports for each PR's base branch (run it in single PR mode
 too). Never merge a PR whose method is `none`; report it as unmergeable. Never use merge commits.
 
-Approve every PR first: one `gh pr review <N> --repo owner/repo --approve` shell call per PR, all
-issued in the same message. Merging right after approval leaves auto-merge stuck, so merge only
-after all approvals return.
+Approve every PR first in one shell loop. Merging right after approval leaves auto-merge stuck, so
+merge only after the loop returns, and only the PRs it approved:
+
+```bash
+for pr in 101 102; do gh pr review "$pr" --repo owner/repo --approve; done
+```
 
 Then merge the approved PRs with `--auto`: gh merges at once when the PR is mergeable, otherwise
 enables auto-merge. Process them sequentially in one shell loop that waits two seconds first, with a
