@@ -5,10 +5,12 @@
 # ///
 """Find and read OpenCode V2 sessions as compact prose.
 
-Reads the V2 tables (session_v2, session_message) of the OpenCode database in read-only mode.
-Every session, including those created before V2, is migrated into these tables, so the V1
-tables (session, message, part) are never needed. The schema is internal to OpenCode; if a
-release changes it, update the queries here.
+Reads the V2 tables (session_v2, session_message, session_part) of the OpenCode database in
+read-only mode. Every session, including those created before V2, is migrated into these tables,
+so the V1 tables (session, message, part) are never needed. Assistant messages keep their text,
+reasoning, and tool blocks either inline in session_message.data.content (older rows) or as
+session_part rows (OpenCode 2.4 onward, with an empty inline content); every reader merges both.
+The schema is internal to OpenCode; if a release changes it, update the queries here.
 """
 
 import argparse
@@ -22,7 +24,7 @@ from functools import cache
 from pathlib import Path
 
 HOME = str(Path.home())
-SCOPES = ("user", "text", "reasoning", "tool", "summary")
+SCOPES = ("user", "text", "reasoning", "tool", "summary", "result")
 DEFAULT_SCOPES = ("user", "text")
 SCOPE_TYPES = {
     "user": "user",
@@ -30,6 +32,7 @@ SCOPE_TYPES = {
     "reasoning": "assistant",
     "tool": "assistant",
     "summary": "compaction",
+    "result": "synthetic",
 }
 RELATIVE_TIME = re.compile(r"^(\d+)([mhdw])$")
 TIME_UNITS = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
@@ -238,6 +241,12 @@ def message_blocks(kind: str, data: dict, scopes: tuple[str, ...]) -> list[tuple
         return [("user", data.get("text") or "")] if "user" in scopes else []
     if kind == "compaction":
         return [("summary", data.get("summary") or "")] if "summary" in scopes else []
+    if kind == "synthetic":
+        # Background results (subagent reports, shell completions) name their source; synthetic
+        # messages without one are injected reminders.
+        if "result" in scopes and (data.get("metadata") or {}).get("source"):
+            return [("result", data.get("text") or "")]
+        return []
     if kind != "assistant":
         return []
     blocks = []
@@ -282,6 +291,32 @@ def decode(value: str | None):
     return json.loads(value) if value else None
 
 
+def message_data(connection: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
+    """Decode message rows, filling empty inline content from session_part (see module doc)."""
+    decoded = [json.loads(row["data"]) for row in rows]
+    pending = [
+        row["id"]
+        for row, data in zip(rows, decoded)
+        if row["type"] == "assistant" and not data.get("content")
+    ]
+    parts: dict[str, list[dict]] = {}
+    # Batches stay under SQLite's bound-parameter limit.
+    for start in range(0, len(pending), 500):
+        batch = pending[start : start + 500]
+        for part in connection.execute(
+            f"""
+            SELECT message_id, data FROM session_part
+            WHERE message_id IN ({",".join("?" * len(batch))}) ORDER BY message_id, ordinal
+            """,
+            batch,
+        ):
+            parts.setdefault(part["message_id"], []).append(json.loads(part["data"]))
+    for row, data in zip(rows, decoded):
+        if row["id"] in parts:
+            data["content"] = parts[row["id"]]
+    return decoded
+
+
 def rule_line(rule: dict) -> str:
     return f"{rule.get('effect', '?'):<5}  {rule.get('action', '?')}  {rule.get('resource', '?')}"
 
@@ -314,19 +349,24 @@ def command_list(connection: sqlite3.Connection, args: argparse.Namespace) -> No
 
 def command_search(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
     joiner = " OR " if args.any else " AND "
-    term_sql = joiner.join("m.data LIKE ? ESCAPE '\\'" for _ in args.terms)
+    term_sql = joiner.join(
+        "(m.data LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM session_part p "
+        "WHERE p.message_id = m.id AND p.data LIKE ? ESCAPE '\\'))"
+        for _ in args.terms
+    )
     types = sorted({SCOPE_TYPES[scope] for scope in args.scopes})
     clauses, params = session_filters(args)
     time_clauses, time_params = time_filters(args, "m.time_created")
     clauses += time_clauses + [f"m.type IN ({','.join('?' * len(types))})", f"({term_sql})"]
+    term_params = [pattern for term in args.terms for pattern in [like_pattern(term)] * 2]
     rows = connection.execute(
         f"""
-        SELECT m.session_id, m.seq, m.type, m.time_created, m.data
+        SELECT m.id, m.session_id, m.seq, m.type, m.time_created, m.data
         FROM session_message m JOIN session_v2 s ON s.id = m.session_id
         {where(clauses)} ORDER BY m.time_created DESC
         """,
-        [*params, *time_params, *types, *map(like_pattern, args.terms)],
-    )
+        [*params, *time_params, *types, *term_params],
+    ).fetchall()
 
     # The SQL filter matches raw JSON, including signatures and keys; re-check visible text.
     hits: dict[str, list[str]] = {}
@@ -334,8 +374,8 @@ def command_search(connection: sqlite3.Connection, args: argparse.Namespace) -> 
     unlisted: set[str] = set()
     patterns = compile_terms(args.terms, args.substring)
     test = any if args.any else all
-    for row in rows:
-        blocks = message_blocks(row["type"], json.loads(row["data"]), args.scopes)
+    for row, data in zip(rows, message_data(connection, rows)):
+        blocks = message_blocks(row["type"], data, args.scopes)
         combined = "\n".join(text for _, text in blocks)
         if not test(pattern.search(combined) for pattern in patterns):
             continue
@@ -395,7 +435,7 @@ def command_show(connection: sqlite3.Connection, args: argparse.Namespace) -> No
     for child in children:
         print(f"child: {session_line(child)}")
 
-    scopes = ("user", "text", "summary")
+    scopes = ("user", "text", "summary", "result")
     if args.reasoning:
         scopes += ("reasoning",)
     if args.tools or args.tool_output:
@@ -412,7 +452,7 @@ def command_show(connection: sqlite3.Connection, args: argparse.Namespace) -> No
     time_clauses, time_params = time_filters(args, "time_created")
     rows = connection.execute(
         f"""
-        SELECT seq, type, time_created, data FROM session_message
+        SELECT id, seq, type, time_created, data FROM session_message
         {where(clauses + time_clauses)} ORDER BY seq
         """,
         params + time_params,
@@ -421,8 +461,8 @@ def command_show(connection: sqlite3.Connection, args: argparse.Namespace) -> No
     messages = []
     patterns = compile_terms(args.grep or [], args.substring)
     limit = None if args.full else args.max_chars
-    for row in rows:
-        blocks = message_blocks(row["type"], json.loads(row["data"]), scopes)
+    for row, data in zip(rows, message_data(connection, rows)):
+        blocks = message_blocks(row["type"], data, scopes)
         combined = "\n".join(text for _, text in blocks)
         if not all(pattern.search(combined) for pattern in patterns):
             continue
@@ -437,7 +477,9 @@ def command_show(connection: sqlite3.Connection, args: argparse.Namespace) -> No
                 label = "(reasoning) " if scope == "reasoning" else ""
                 lines.append(label + clip(text.strip(), limit))
         if lines:
-            role = "summary" if row["type"] == "compaction" else row["type"]
+            role = {"compaction": "summary", "synthetic": "result"}.get(row["type"], row["type"])
+            if row["type"] == "synthetic":
+                role += f" ({data['metadata']['source']})"
             header = f"\n--- [{row['seq']}] {role} {format_time(row['time_created'])}"
             messages.append("\n".join([header, *lines]))
     # A range or --since reads forward from its start; otherwise the latest messages matter most.
@@ -458,25 +500,34 @@ def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> N
         args.session_id = resolve_session(connection, args.session)["id"]
     clauses, params = session_filters(args)
     time_clauses, time_params = time_filters(args, "m.time_created")
-    clauses += time_clauses + ["m.type = 'assistant'", "json_extract(c.value, '$.type') = 'tool'"]
+    clauses += time_clauses + ["m.type = 'assistant'", "json_extract({block}, '$.type') = 'tool'"]
     params += time_params
     if args.name:
-        clauses.append("json_extract(c.value, '$.name') LIKE ? ESCAPE '\\'")
+        clauses.append("json_extract({block}, '$.name') LIKE ? ESCAPE '\\'")
         params.append(like_pattern(args.name))
     if args.status:
-        clauses.append("json_extract(c.value, '$.state.status') = ?")
+        clauses.append("json_extract({block}, '$.state.status') = ?")
         params.append(args.status)
     for term in args.match or []:
-        clauses.append("c.value LIKE ? ESCAPE '\\'")
+        clauses.append("{block} LIKE ? ESCAPE '\\'")
         params.append(like_pattern(term))
-    rows = connection.execute(
+    # Blocks live inline in older messages and in session_part in newer ones (see module doc).
+    sources = (
+        ("c.value", "CAST(c.key AS INTEGER)", ", json_each(m.data, '$.content') c"),
+        ("p.data", "p.ordinal", " JOIN session_part p ON p.message_id = m.id"),
+    )
+    selects = [
         f"""
-        SELECT m.session_id, m.seq, m.time_created, c.value AS block
-        FROM session_message m JOIN session_v2 s ON s.id = m.session_id,
-             json_each(m.data, '$.content') c
-        {where(clauses)} ORDER BY m.time_created DESC LIMIT ?
-        """,
-        [*params, sql_limit(args.limit)],
+        SELECT m.session_id AS session_id, m.seq AS seq, m.time_created AS time_created,
+               {ordinal} AS ordinal, {block} AS block
+        FROM session_message m JOIN session_v2 s ON s.id = m.session_id{source}
+        {where([clause.format(block=block) for clause in clauses])}
+        """
+        for block, ordinal, source in sources
+    ]
+    rows = connection.execute(
+        f"{' UNION ALL '.join(selects)} ORDER BY time_created DESC, ordinal DESC LIMIT ?",
+        [*params, *params, sql_limit(args.limit)],
     ).fetchall()
     for row in rows:
         block = json.loads(row["block"])
@@ -906,7 +957,10 @@ def parse_args() -> argparse.Namespace:
     show = commands.add_parser(
         "show",
         help="print a session transcript as prose",
-        description="Prints user, assistant, and compaction-summary text; tools on request.",
+        description=(
+            "Prints user, assistant, compaction-summary, and background-result (subagent "
+            "reports, shell completions) text; tools and reasoning on request."
+        ),
     )
     show.add_argument("session", help="session ID or slug")
     show.add_argument(
