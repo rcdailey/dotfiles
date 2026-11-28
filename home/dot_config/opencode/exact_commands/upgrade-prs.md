@@ -109,5 +109,8 @@ without resolving its cause.
 ## Rules
 
 - Pre-commit validation is mandatory for any code changes
+- When an upgrade needs changes beyond the bot's diff, do not check out or push to the bot's PR
+  branch: commit the version bump and the changes to the default branch and leave the PR open; the
+  bot closes it after detecting the upgrade
 - Cross-reference subagent findings before acting on them (spot-check cited files and sources)
 - Do not merge without presenting the report and receiving approval
