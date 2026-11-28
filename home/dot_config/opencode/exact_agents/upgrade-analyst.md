@@ -174,7 +174,8 @@ gh pr view <PR> --repo <owner/repo> \
 Comments and review bodies from people or automated reviewers may report findings, low-confidence
 areas, or requests for local validation. Treat each stated fact as a lead to verify against the
 assessed revision or upstream sources, never as evidence; note when it concerns an earlier head.
-Each open request or question is an item to resolve before returning.
+Each open request or question is an item to resolve before returning. Each proposed change (an
+option to adopt, a decision to make, a follow-up) is a candidate for new features in step 6.
 
 Identify:
 
@@ -289,7 +290,9 @@ Sort actionable findings into:
 - **Deprecations**: treat as breaking; update usage now rather than relying on deprecated behavior
 - **New features**: worth adopting only when tied to a profile entry (replaces a workaround,
   simplifies a configured setting, resolves a TODO or past fix). Name the entry; omit features
-  unrelated to the profile. Security: omit this category.
+  unrelated to the profile. Evaluate every change a PR comment or review proposed against the
+  profile and upstream evidence, and report it with a verdict: recommend, reject with the reason, or
+  user decision with its cost. Security: omit this category.
 
 Security: when the target exceeds the highest first patched version needed, report the extra
 releases as a merge risk and name that minimum version as the lower-risk target.
@@ -307,7 +310,8 @@ Return to caller:
 - Security: each advisory with severity, first patched version, and whether the target fixes it
 - Breaking changes (version introduced, affected repo files)
 - Deprecations (same detail)
-- New features worth adopting (profile entry, benefit, files that would change)
+- New features worth adopting (profile entry or proposing author, benefit, verdict, files that would
+  change)
 - Merge risks: effects that need action or attention even when compatible, such as irreversible
   migrations, data rewrites, workload restarts, or missing backups; include the recommended action
   or `none`
