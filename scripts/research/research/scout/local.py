@@ -80,7 +80,7 @@ def _report_missing_paths(valid: list[str], missing: list[str]) -> None:
 @click.option("--files-with-matches", "-l", is_flag=True, help="list matching files only")
 @click.option("--count", "-c", is_flag=True, help="count matching lines per file")
 @click.option("--line-number", "-n", is_flag=True, hidden=True, help="always on; accepted")
-@click.option("--ref", help="branch, tag, or SHA (uses git grep)")
+@click.option("--ref", help="branch, tag, or SHA (uses git grep with PCRE)")
 @click.option("--max-chars", type=click.IntRange(min=0), default=DEFAULT_MAX_CHARS)
 def rg_cmd(
     repo: str,
@@ -127,7 +127,8 @@ def rg_cmd(
         if fixed_strings:
             args.append("--fixed-strings")
         else:
-            args.append("--extended-regexp")
+            # PCRE accepts the ripgrep syntax callers use without a ref, such as (?i).
+            args.append("--perl-regexp")
         args.extend(shared_flags)
         args.extend(["-e", pattern, sha])
         # Pathspecs go after -- separator; use raw extension globs for git-grep
