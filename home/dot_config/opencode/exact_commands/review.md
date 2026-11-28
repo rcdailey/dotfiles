@@ -31,12 +31,17 @@ needing review and fan out over as many as qualify (see PR Selection below).
 
 The reviewer cannot ask the user, so settle notes before spawning any reviewer:
 
-1. Split the notes into separate points. Give each a disposition from its wording: a firm ask ("I
-   want", "must") is `blocking`, a leaning or preference is `optional`, and an open doubt is
-   `question`. In fan-out, also assign each point to the PRs it applies to.
-2. Show the user the classified points, flag any whose wording or PR fits no clear choice, and wait
+1. Split the notes, and any PR feedback the user settled earlier in the session, into separate
+   points. Drop points the user settled as needing no change: never pass them, and never tell the
+   reviewer to skip, accept, or not dispute an area.
+2. Give each remaining point a disposition from the user's intent: a firm ask ("I want", "must") is
+   `blocking`, a leaning or preference is `optional`, and an open doubt is `question`. In fan-out,
+   also assign each point to the PRs it applies to.
+3. Show the user the classified points, flag any whose intent or PR fits no clear choice, and wait
    for confirmation or corrections.
-3. Pass the confirmed points with their wording unchanged.
+4. Pass each confirmed point as what the user wants changed, why, and the evidence behind it. The
+   user's phrasing addresses you, not the PR author; never present it as comment wording. Leave
+   locating affected code and choosing a fix to the reviewer unless the user specified them.
 
 ## PR Selection
 
@@ -137,9 +142,8 @@ Limit: {what stayed unverified and whether it changes the verdict; omit when not
 
 - A reviewer `Blocked` return replaces the verdict word with `**Blocked.**` and the reason in plain
   words. Never relay or suggest "request changes"; that call is the user's.
-- One bullet per finding, 1-2 sentences, priority and disposition preserved one to one: fix before
-  merge is `blocking`, follow up is `optional`, an unanswered prerequisite is `question`. Preserve
-  the source: `new` and `pending` are yours; `by @login` names who already raised it, appending
+- One bullet per finding, 1-2 sentences, priority and disposition preserved one to one. Preserve the
+  source: `new` and `pending` are yours; `by @login` names who already raised it, appending
   `(resolved)` when the thread is resolved. Do not add findings, harden or soften verdicts or
   dispositions, or imply a review was submitted.
 - A limit on paths the PR or its rollout activates is material; always show it.
