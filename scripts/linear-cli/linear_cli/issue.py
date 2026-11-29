@@ -11,7 +11,7 @@ from typing import Any
 import click
 
 from linear_cli._click import HelpfulGroup
-from linear_cli._edit_file import EditFile, read_edit_file, write_edit_file
+from linear_cli._edit_file import check_edit_file, read_edit_file, write_edit_file
 from linear_cli._errors import LinearError, die
 from linear_cli._graphql import execute, paginate
 from linear_cli._models import Comment, Issue, priority_label
@@ -366,6 +366,11 @@ def _view_one(issue_id: str, include_comments: bool) -> None:
         click.echo(f"sub-issues ({len(issue.children)}):")
         for child in issue.children:
             echo_issue_summary(Issue.from_graphql(child), indent="  ")
+    if issue.documents:
+        click.echo("")
+        click.echo(f"documents ({len(issue.documents)}):")
+        for doc in issue.documents:
+            click.echo(f"  {doc.get('id')}  {doc.get('title')}")
     if issue.description:
         click.echo("")
         click.echo(issue.description)
@@ -598,7 +603,7 @@ def update(
             edit = read_edit_file(edit_path)
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             die(f"{edit_path}: {exc}")
-        title, description = edit.title, edit.description
+        title, description = edit.title, edit.body
     batch = Batch()
     # State and milestone names resolve through the issue's own team and project, nested in the
     # same lookup request, so the issue is never fetched on its own.
@@ -662,7 +667,11 @@ def update(
     batch.run()
     issue_node = batch.data.get(issue_alias) or {} if issue_alias else {}
     if edit:
-        _check_edit_file(edit, issue_ref, issue_node)
+        if not issue_node:
+            die(f"issue '{issue_ref}' not found")
+        check_edit_file(
+            edit, issue_node.get("identifier"), issue_node.get("updatedAt"), "issue view"
+        )
     if state_name:
         states = ((issue_node.get("team") or {}).get("states") or {}).get("nodes", [])
         if not states:
@@ -710,23 +719,6 @@ def _estimate_value(raw: str) -> float | None:
         return float(raw)
     except ValueError:
         raise click.BadParameter(f"'{raw}' is not a number or 'none'", param_hint="--estimate")
-
-
-def _check_edit_file(edit: EditFile, issue_ref: str, issue_node: dict) -> None:
-    """Die unless the edit file belongs to this issue and no change landed since it was written.
-
-    The check and the mutation are separate requests, so a change landing between them still
-    gets overwritten; Linear's issueUpdate has no conditional-write input to close that gap.
-    """
-    if not issue_node:
-        die(f"issue '{issue_ref}' not found")
-    if edit.identifier != issue_node.get("identifier"):
-        die(f"edit file is for {edit.identifier}, not {issue_node.get('identifier')}")
-    if edit.updated_at != issue_node.get("updatedAt"):
-        die(
-            f"{edit.identifier} changed after the edit file was written; "
-            "run `issue view` again and reapply the edits"
-        )
 
 
 def _update_issue(issue_ref: str, input_data: dict) -> dict:

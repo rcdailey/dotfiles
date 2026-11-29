@@ -19,6 +19,7 @@ PROJECT = {
                 "title": "Open work",
                 "state": {"name": "Todo", "type": "unstarted"},
                 "projectMilestone": {"id": "ms-1"},
+                "documents": {"nodes": [{"id": "doc-1"}, {"id": "doc-2"}]},
             },
             {
                 "identifier": "ENG-2",
@@ -60,6 +61,11 @@ class ProjectViewTest(unittest.TestCase):
         self.assertIn("ENG-1", output)
         self.assertIn("ENG-2", output)
         self.assertNotIn("more", output)
+
+    def test_counts_documents_only_on_issues_that_have_them(self) -> None:
+        lines = self.view("--all").splitlines()
+        self.assertIn("docs: 2", next(line for line in lines if "ENG-1" in line))
+        self.assertNotIn("docs:", next(line for line in lines if "ENG-2" in line))
 
 
 if __name__ == "__main__":

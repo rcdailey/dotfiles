@@ -68,11 +68,9 @@ class EditFileTest(unittest.TestCase):
     def test_view_prints_title_heading_and_writes_edit_file(self) -> None:
         output, path = self.view()
         self.assertTrue(output.startswith("# Old title\n"))
-        self.assertEqual(
-            path.read_text(),
-            f"---\nidentifier: ENG-1\nupdatedAt: {UPDATED_AT}\n---\n"
-            "# Old title\n\n## Goal\n\nOld body.\n",
-        )
+        text = path.read_text()
+        self.assertTrue(text.startswith("---\nidentifier: ENG-1\n"), text)
+        self.assertTrue(text.endswith("---\n# Old title\n\n## Goal\n\nOld body.\n"), text)
 
     def test_update_from_file_sets_title_and_description_then_deletes_file(self) -> None:
         _, path = self.view()

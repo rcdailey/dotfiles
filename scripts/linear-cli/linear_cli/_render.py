@@ -74,9 +74,16 @@ def echo_issue_summary(
     if issue.labels:
         parts.append(f"labels: {', '.join(issue.labels)}")
     parts.append(f"estimate: {estimate_text(issue.estimate)}")
+    if docs := documents_text(issue):
+        parts.append(docs)
     if time_text := issue_times_text(issue, times):
         parts.append(time_text)
     click.echo("  ".join(parts))
+
+
+def documents_text(issue: Issue) -> str:
+    """Format the issue's document count so agents notice attached docs; empty when none."""
+    return f"docs: {len(issue.documents)}" if issue.documents else ""
 
 
 def issue_times_text(issue: Issue, times: tuple[str, ...] = ALL_TIMES) -> str:

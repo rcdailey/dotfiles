@@ -20,6 +20,12 @@ per-command `-h`. This skill covers only workflow and semantics that help omits.
 `linear auth login` stores tokens in `~/.local/state/linear-cli/tokens.json`; OAuth requires
 `LINEAR_CLIENT_ID`. `LINEAR_API_KEY` overrides stored credentials when set.
 
+## Destructive operations
+
+MUST NOT delete, remove, archive, or trash Linear data unless the user explicitly requested or
+approved that specific removal. This covers `delete` and `remove` commands, `--force`, and
+`linear api` mutations with the same effect. Otherwise, name what would be removed and ask.
+
 ## Identifier resolution
 
 The CLI resolves names to UUIDs internally. Pass display names or keys for teams, states, labels,
@@ -81,16 +87,24 @@ Drill down top-down: `project view` groups issues under each milestone (plus a "
 with an `open: N/M` count and the top open issues. When a group is cut, its `+N more:` line prints
 the exact command for the rest; run that instead of guessing. Closed issues count toward that line;
 pass `project view --all` to list every issue. `milestone delete` refuses while any issue, open or
-closed, is attached; move issues first, and pass `--force` only when they should lose the milestone.
+closed, is attached; move issues first, or pass `--force` once the user approves that they lose it.
 
 ## Linking issues
 
-Three distinct mechanisms; pick by intent:
+Four distinct mechanisms; pick by intent:
 
 - `linear relation add` for issue-to-issue semantics. Use for dependency graphs and duplicate
   merges.
 - `linear issue update <ID> --parent <PARENT-ID>` for parent/child hierarchy (sub-issues).
 - `linear link add` for issue-to-URL attachments (GitHub PRs, design docs, external refs).
+- `linear document create --issue <ID>` for Markdown authored locally (specs, design notes); it
+  becomes an editable Linear document on the issue. The source file is used once; later edits go
+  through the edit-file workflow below.
+
+## Issue documents
+
+`issue view` lists each attached document's ID and title; issue lines in lists, `project view`, and
+`milestone view` show `docs: N` when an issue has any. Read one with `document view <ID>`.
 
 ## Comments and updates
 
@@ -101,17 +115,18 @@ and its synced copy.
 
 `issue view` accepts several IDs; view them in one call instead of looping.
 
-To change an existing title or description, edit the file named on the last line of that issue's
-`linear issue view` output (`edit file: <path>`), then run
-`linear issue update <ID> --from-file <path>`. Never resend the full description inline.
+To change an existing issue or document title or body, edit the file named on the last line of its
+`linear issue view` or `linear document view` output (`edit file: <path>`), then run
+`linear issue update <ID> --from-file <path>` or `linear document update <ID> --from-file <path>`.
+Never resend the full body inline.
 
-- The `# ` line is the title; everything below it is the description. Leave the frontmatter alone.
-- `view` output already shows the file's title and description verbatim. MUST NOT read the file;
-  edit it directly. Read it only after an edit fails because its old text did not match.
-- Keep each paragraph and list item on one line; never hard-wrap the description.
-- Other `update` flags combine with `--from-file`; `--title` and `--description` do not.
-- If the update reports the issue changed since the view, view again and redo the edits on the new
-  file.
+- The `# ` line is the title; everything below it is the body. Leave the frontmatter alone.
+- `view` output already shows the file's title and body verbatim. MUST NOT read the file; edit it
+  directly. Read it only after an edit fails because its old text did not match.
+- Keep each paragraph and list item on one line; never hard-wrap the body.
+- Other `issue update` flags combine with `--from-file`; `--title` and `--description` do not.
+- If the update reports the issue or document changed since the view, view again and redo the edits
+  on the new file.
 
 Pass multiple issue IDs to set or clear one project or milestone in a batch; a bad ID is reported
 while the valid issues still update.
