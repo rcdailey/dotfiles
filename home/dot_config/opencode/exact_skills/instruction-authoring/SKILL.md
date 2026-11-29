@@ -43,14 +43,20 @@ misses; put primary-only registration in the primary prompt.
   it. One authoritative location per concept; lower scopes reference higher scopes.
 - For CLI tools, teach sequencing and non-obvious semantics; include fixed syntax only when required
   to act and unavailable from `--help`.
-- Include an example only when it communicates a contract better than rules; one minimal example
-  beats three detailed ones. It MUST obey the rules it teaches, as must disposable checks.
+- Include examples only when they communicate a contract better than rules. Keep each minimal; when
+  the agent must infer a pattern, vary two or three so it does not copy one example's specifics.
+  Examples MUST obey the rules they teach, as must disposable checks.
 
 ### Review
 
 After editing and before reporting or committing, review the diff against this skill, fix
 violations, and state that the review ran.
 
+- MUST resolve every contradiction between instructions, at any scope and in any file, including
+  outside the requested change; this is part of the edit, not adjacent work. Rules contradict when
+  one situation cannot satisfy both. Check each new or changed rule against every rule loaded with
+  it. Keep the rule that matches current intent and rewrite or delete the other; ask only when
+  intent is unclear.
 - Verify every path, command, frontmatter field, and placeholder against the repository and current
   OpenCode documentation.
 - Inspect current use and history before restoring a removed instruction or workflow; absence may be
@@ -103,9 +109,10 @@ description: Use when creating or reviewing the artifact this skill governs.
 - `license`, `compatibility`, and string-to-string `metadata`: optional.
 - Unknown fields are ignored; do not invent behavioral fields.
 
-The description selects the skill before its body loads. Start with `Use when`; state triggers,
-likely user phrasing, governed paths, and tool names, not the procedure. Prefer precision over an
-exhaustive keyword list. Add a negative trigger only for a neighbor with an ambiguous boundary.
+The description selects the skill before its body loads and costs context in every session. Start
+with `Use when`, name the task or artifact the skill governs, then state triggers, likely user
+phrasing, governed paths, and tool names; never the procedure. Prefer precision over an exhaustive
+keyword list. Add a negative trigger only for a neighbor with an ambiguous boundary.
 
 The body includes only purpose, inputs, procedure, failure behavior, and verification the agent
 cannot infer. It must support action without broad preliminary discovery; task-specific repository
