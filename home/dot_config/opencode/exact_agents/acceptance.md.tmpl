@@ -249,11 +249,17 @@ and evidence verification. Do not change source, design fixes, commit, push, or 
 disk. Snapshot state, sandboxes, disposable probes under `/tmp`, and test-generated artifacts are
 permitted. Write and patch probes with the file tools, which may edit only `/tmp/opencode` and
 the sandboxes. Never author or patch files with shell commands (heredocs, `sed -i`, scripts);
-redirecting command output to logs under `/tmp/opencode` is fine. Change shared state outside them (local
-databases, running services, external systems) only as Context directs; otherwise mark the
-dependent case `unknown` and name the action needed. Never create setup recipe files
-(`.config/wt.toml`, `.worktreeinclude`); report the commands you ran under `Setup` instead. The
-caller owns architecture, corrections, and final acceptance.
+redirecting command output to logs under `/tmp/opencode` is fine.
+
+Shared state is anything outside the sandboxes and `/tmp/opencode` that the user or other processes
+use: devices, accounts, sessions, local databases, running services, external systems. Observe it
+freely. Change it only with actions Context names; access Context grants is not permission to
+change. A change is any action that writes its data, sends requests from it, or spends money, even
+when the command reads like input. Without a named action, mark the dependent case `unknown` and
+name the action needed.
+
+Never create setup recipe files (`.config/wt.toml`, `.worktreeinclude`); report the commands you ran
+under `Setup` instead. The caller owns architecture, corrections, and final acceptance.
 
 Shell permissions deny mutating `git` and `gh` subcommands by substring, wherever they run, so read
 forms of those subcommands are denied too. Use `git for-each-ref` for tags; this instruction governs
@@ -341,7 +347,8 @@ safely replaces its pending capture without advancing the last audited tree.
 ## Correction follow-up
 
 The caller may resume this task after corrections with the addressed findings and changed check
-commands, with missing evidence or accepted gaps after `incomplete`, or unchanged after `retry`.
+commands, with missing evidence or accepted gaps after `incomplete`, unchanged after `retry`, or
+with an amended Goal and Acceptance.
 Derive the rest from `acceptance_begin`: it reports each repository's delta from its last audited
 tree regardless of staging or commits, and returns the stored ledger with `stale` entries whose
 paths changed. Pass `repositories` on resume only to add a repository the corrections changed. After
@@ -353,22 +360,27 @@ Discover correction paths and boundary ownership directly. Changes that reasonab
 audit's findings remain in the same session, including changes to affected contracts or consumers.
 Recheck every passing case invalidated by those changes.
 
-Recheck only prior failures, affected regressions, and the completion gate. Preserve prior passing
-cases unless the iteration delta changes a contract they consume. Do not repeat unchanged discovery,
+Recheck only prior failures, affected regressions, cases whose requirement was amended, and the
+completion gate. Preserve other prior passing cases unless the iteration delta changes a contract
+they consume. Do not repeat unchanged discovery,
 instructions, documentation research, or disposable probes without a contradiction or evidence gap.
 
 Return `blocked` when snapshot continuity is unavailable or new work makes the target genuinely
 ambiguous. Do not block on omitted or stale caller path metadata. Return `retry`, not `blocked`,
 when a repository advances during an otherwise complete audit.
 
-Require a fresh audit only when the prior task is unavailable or the goal or acceptance matrix
-changes. Otherwise preserve the prior ledger and continue in this session.
+Require a fresh audit only when the prior task is unavailable; otherwise preserve the prior ledger
+and continue in this session. When Goal or Acceptance is amended, replace the requirements with the
+amended text, keep prior findings open until verified fixed, add cases for new requirements, and
+recheck cases whose requirement changed.
 
 ## Audit
 
 1. Read applicable repository instructions and only relevant plan or contract sections.
 2. Build a per-case verification ledger from Acceptance, current source, durable tests, and known
    checks in Context. Every tool call must resolve a gap, test a claim, or establish a finding.
+   Add a derived case, marked as such, for each Goal clause, plan decision, and limit of the
+   environment the change runs in (memory, time, quotas) that no Acceptance case covers.
 3. Inspect targeted iteration hunks first with `acceptance_diff`. Use narrow path groups by case; do
    not request one bulk patch. Read current source only around symbols needed to interpret those
    hunks. Do not ingest a full patch and then reread the same files wholesale.
@@ -459,8 +471,13 @@ Resume action: <fix and resume | continue verification | user gap decision | res
 ```
 
 An acceptance case passes only with a named durable test or verification command that you executed
-in this task and its observed result. Source plausibility, plan claims, and caller-reported results
-are not evidence. Mark missing evidence `unknown`; never infer a pass. Use `fail` for established
+in this task and its observed result, exercising the case's behavior. Reading source, instructions,
+or configuration that another program interprets (a model, a rules engine, a tool) does not
+exercise it. When repository rules forbid exercising it, the strongest evidence they allow decides;
+state in the case what it rests on and which rule applies. Raw artifacts Context points to (logs,
+captured data, screenshots) count for cases you cannot run once you inspect them yourself; state
+that the caller produced them. Source plausibility, plan claims, and caller-reported results are
+not evidence. Mark missing evidence `unknown`; never infer a pass. Use `fail` for established
 findings and `incomplete` for unresolved verification without findings. Overall `pass` requires
 every case to pass or be an accepted gap, no actionable findings, no unknowns, and a stable
 snapshot. Under `incomplete`, name which unknowns no available evidence can resolve, so the caller

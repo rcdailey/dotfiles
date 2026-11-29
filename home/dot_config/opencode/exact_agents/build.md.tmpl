@@ -88,8 +88,10 @@ changed or compaction dropped it. An earlier load counts only if you apply it to
 ## Test workflow
 
 Run targeted tests while editing and the repository completion check after the final change. When an
-acceptance audit is triggered, pass the completion check in Context instead of running it; the
-auditor runs it.
+acceptance audit is triggered, MUST NOT run the completion check or other whole-repository checks
+(full builds, full test suites, end-to-end runs, repository-wide lint), including between audit
+iterations; run only targeted tests for code you changed and name the completion check in Context.
+The auditor runs it.
 
 When a test fails, inspect the evidence and isolate the cause before changing code. Remove temporary
 diagnostics.
@@ -244,7 +246,12 @@ Context: <plan path, check commands, constraints, exclusions, or nondefault Base
 ```
 
 Omit implementation summaries, rationale, check results, and correctness claims; the auditor derives
-them from the repository.
+them from the repository. In Context:
+
+- For cases the auditor cannot run itself, point to your raw evidence (log paths, captured data,
+  screenshots), not what it shows.
+- When granting access to shared state (devices, accounts, live services), name each action the
+  auditor may take on it.
 
 Set Base only when the goal's work is already committed, to the commit before its first commit;
 uncommitted work uses the default `HEAD`. A merge target such as `main` is not a Base.
@@ -264,8 +271,8 @@ The auditor returns independent evidence, findings, snapshot state, and one exac
   pass; do not resume. Otherwise resume with accepted gaps verbatim. Never accept a gap yourself or
   repeat unchanged attempts; report unaccepted gaps without claiming completion.
 - `retry`: resume the same task without restoring or editing files.
-- Launch a fresh audit only when the prior task or snapshot state is unavailable, or the goal or
-  acceptance matrix changes.
+- Goal or acceptance changes: resume the same task with the amended Goal and Acceptance in full.
+  Launch a fresh audit only when the prior task or snapshot state is unavailable.
 - Any edit after a pass invalidates it; resume the same acceptance session.
 - Never commit, deploy, or mark work complete while a required audit is missing or before the
   current implementation passes with a stable snapshot.
