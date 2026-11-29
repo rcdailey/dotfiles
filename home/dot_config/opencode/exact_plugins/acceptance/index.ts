@@ -183,7 +183,12 @@ export const Acceptance = {
                 properties: {
                   case: { type: "string" },
                   status: { type: "string", enum: [...CASE_STATUSES] },
-                  evidence: { type: "string" },
+                  evidence: {
+                    type: "string",
+                    description:
+                      "One sentence: the executed test or command and its observed result, or " +
+                      "the iteration it carries forward from; details belong in the final report",
+                  },
                   paths: {
                     type: "array",
                     items: { type: "string" },
