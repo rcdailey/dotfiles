@@ -123,6 +123,7 @@ class Issue:
     project_name: str | None = None
     project_state: str | None = None
     milestone_name: str | None = None
+    documents: list[dict] = field(default_factory=list)
 
     @classmethod
     def from_graphql(cls, data: dict) -> Self:
@@ -158,6 +159,7 @@ class Issue:
             project_name=project.get("name"),
             project_state=project.get("state"),
             milestone_name=(data.get("projectMilestone") or {}).get("name"),
+            documents=(data.get("documents") or {}).get("nodes", []),
         )
 
 
@@ -318,11 +320,16 @@ class Document:
     updated_at: str | None
     project_name: str | None
     creator_name: str | None = None
+    url: str | None = None
+    issue_identifier: str | None = None
+    issue_title: str | None = None
+    trashed: bool = False
 
     @classmethod
     def from_graphql(cls, data: dict) -> Self:
         project = data.get("project") or {}
         creator = data.get("creator") or {}
+        issue = data.get("issue") or {}
         return cls(
             id=data.get("id"),
             title=data.get("title"),
@@ -330,6 +337,10 @@ class Document:
             updated_at=data.get("updatedAt"),
             project_name=project.get("name"),
             creator_name=creator.get("name"),
+            url=data.get("url"),
+            issue_identifier=issue.get("identifier"),
+            issue_title=issue.get("title"),
+            trashed=bool(data.get("trashed")),
         )
 
 

@@ -8,13 +8,18 @@ from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError, die
 from linear_cli._graphql import execute, paginate
 from linear_cli._models import Comment
-from linear_cli._queries import COMMENT_CREATE_MUTATION, COMMENT_UPDATE_MUTATION, COMMENTS_QUERY
+from linear_cli._queries import (
+    COMMENT_CREATE_MUTATION,
+    COMMENT_DELETE_MUTATION,
+    COMMENT_UPDATE_MUTATION,
+    COMMENTS_QUERY,
+)
 from linear_cli._render import echo_comments
 
 
 @click.group(cls=HelpfulGroup)
 def cli() -> None:
-    """List and add comments on Linear issues."""
+    """List, add, edit, and delete comments on Linear issues."""
 
 
 @cli.command("list")
@@ -75,3 +80,16 @@ def edit_comment(comment_id: str, body: str) -> None:
 
     comment = result.get("comment") or {}
     click.echo(f"comment updated: {comment.get('id')}  at {comment.get('updatedAt')}")
+
+
+@cli.command("delete")
+@click.argument("comment_id")
+def delete_comment(comment_id: str) -> None:
+    """Delete a comment by ID."""
+    try:
+        data = execute(COMMENT_DELETE_MUTATION, {"id": comment_id})
+    except LinearError as exc:
+        die(str(exc))
+    if not (data.get("commentDelete") or {}).get("success"):
+        die("comment deletion failed")
+    click.echo(f"comment deleted: {comment_id}")

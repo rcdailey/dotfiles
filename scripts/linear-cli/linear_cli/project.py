@@ -18,6 +18,7 @@ from linear_cli._queries import (
     PROJECTS_QUERY,
 )
 from linear_cli._render import (
+    documents_text,
     echo_project_update,
     estimate_text,
     is_open,
@@ -48,11 +49,15 @@ def _echo_issue_group(
         click.echo("")
     click.echo(f"  {header}  open: {open_count}/{len(issues)}")
     for issue in shown:
-        click.echo(
-            f"    {issue.identifier}  [{issue.state_name}]  {issue.title}  "
-            f"assignee: {issue.assignee_name or 'unassigned'}  "
-            f"estimate: {estimate_text(issue.estimate)}  {issue_times_text(issue)}"
-        )
+        parts = [
+            f"    {issue.identifier}  [{issue.state_name}]  {issue.title}",
+            f"assignee: {issue.assignee_name or 'unassigned'}",
+            f"estimate: {estimate_text(issue.estimate)}",
+        ]
+        if docs := documents_text(issue):
+            parts.append(docs)
+        parts.append(issue_times_text(issue))
+        click.echo("  ".join(parts))
     hidden = len(issues) - len(shown)
     if hidden > 0:
         closed = len(issues) - open_count

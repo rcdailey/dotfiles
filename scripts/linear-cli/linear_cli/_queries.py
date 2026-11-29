@@ -82,6 +82,7 @@ ISSUE_SUMMARY_FIELDS = """
       labels { nodes { name } }
       project { name }
       projectMilestone { name }
+      documents { nodes { id } }
 """
 
 ISSUE_CONNECTION = f"pageInfo {{ hasNextPage endCursor }} nodes {{ {ISSUE_SUMMARY_FIELDS} }}"
@@ -171,7 +172,11 @@ query Issue($id: String!, $withComments: Boolean!) {
         startedAt
         completedAt
         updatedAt
+        documents { nodes { id } }
       }
+    }
+    documents {
+      nodes { id title }
     }
     comments @skip(if: $withComments) {
       nodes { id }
@@ -278,6 +283,14 @@ mutation CommentUpdate($id: String!, $body: String!) {
       body
       updatedAt
     }
+  }
+}
+"""
+
+COMMENT_DELETE_MUTATION = """
+mutation CommentDelete($id: String!) {
+  commentDelete(id: $id) {
+    success
   }
 }
 """
@@ -418,6 +431,7 @@ PROJECT_ISSUE_CONNECTION = """
       state { name type }
       assignee { name }
       projectMilestone { id }
+      documents { nodes { id } }
     }
 """
 
@@ -539,6 +553,9 @@ query Documents($filter: DocumentFilter) {
       project {
         name
       }
+      issue {
+        identifier
+      }
     }
   }
 }
@@ -564,12 +581,51 @@ query Document($id: String!) {
     id
     title
     content
+    url
     updatedAt
+    trashed
     project {
       name
     }
+    issue {
+      identifier
+      title
+    }
     creator {
       name
+    }
+  }
+}
+"""
+
+DOCUMENT_CREATE_MUTATION = """
+mutation DocumentCreate($input: DocumentCreateInput!) {
+  documentCreate(input: $input) {
+    success
+    document {
+      id
+      title
+      url
+    }
+  }
+}
+"""
+
+DOCUMENT_DELETE_MUTATION = """
+mutation DocumentDelete($id: String!) {
+  documentDelete(id: $id) {
+    success
+  }
+}
+"""
+
+DOCUMENT_UPDATE_MUTATION = """
+mutation DocumentUpdate($id: String!, $input: DocumentUpdateInput!) {
+  documentUpdate(id: $id, input: $input) {
+    success
+    document {
+      id
+      title
     }
   }
 }
