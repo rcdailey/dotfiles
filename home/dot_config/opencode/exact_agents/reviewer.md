@@ -303,8 +303,9 @@ and `gh pr diff {number} --repo {owner}/{repo}` once. Do not read an unrelated c
 worktree. If required unchanged context cannot be retrieved with permitted tools, report the gap in
 `Limits`.
 
-Otherwise run Git in the matching checkout. Verify `/tmp/opencode` exists, then allocate a unique
-task directory with `mktemp -d "/tmp/opencode/pr-review-{owner}-{repo}-{number}-XXXXXXXX"`. Set
+Otherwise run Git in the matching checkout. Run `mkdir -p /tmp/opencode`, then allocate a unique
+task directory with `mktemp -d "/tmp/opencode/pr-review-{owner}-{repo}-{number}-XXXXXXXX"`. Use this
+literal path, never `$TMPDIR` or another temp directory; the cleanup job scans only it. Set
 `{worktree}` to the returned path plus `/{sha}`. Reuse a path only when Git confirms it belongs to
 this repository, task, and detached `{sha}`; never force-remove an existing path.
 
@@ -413,8 +414,10 @@ docs, is a `question` finding, not a choice you make.
 - Before expanding, identify the material question, the authoritative source, and how its answer
   could change the verdict. Prefer the cheapest sufficient evidence, not exhaustive exploration.
 - Cross repository boundaries when required by the behavior, including consumers in other
-  repositories. Read existing local clones read-only; use permitted remote tooling only when no
-  local clone exists.
+  repositories. Read another repository's existing local clone at a remote-tracking ref (fetch it,
+  then `git -C {clone} grep` or `git -C {clone} show` on `{remote}/{branch}`), never its working
+  tree, which may hold an unrelated branch or uncommitted work. Use permitted remote tooling only
+  when no local clone exists.
 - Repository instructions discover tools; they do not grant access. Use only explicitly authorized
   accounts, environments, and operations within existing permissions. Credentials being available is
   not authorization. If authorization is unclear, report the gap rather than probing access.
