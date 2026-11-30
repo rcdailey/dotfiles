@@ -10,6 +10,7 @@ read-only mode. Every session, including those created before V2, is migrated in
 so the V1 tables (session, message, part) are never needed. Assistant messages keep their text,
 reasoning, and tool blocks either inline in session_message.data.content (older rows) or as
 session_part rows (OpenCode 2.4 onward, with an empty inline content); every reader merges both.
+The 'reminders' command also reads plugin storage in the kv table (see REMINDER_KEY).
 The schema is internal to OpenCode; if a release changes it, update the queries here.
 """
 
@@ -19,6 +20,7 @@ import os
 import re
 import sqlite3
 import sys
+import urllib.parse
 from datetime import datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -519,7 +521,8 @@ def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> N
     selects = [
         f"""
         SELECT m.session_id AS session_id, m.seq AS seq, m.time_created AS time_created,
-               {ordinal} AS ordinal, {block} AS block
+               {ordinal} AS ordinal, {block} AS block, json_extract(m.data, '$.model') AS model,
+               s.agent AS agent, s.parent_id AS parent_id
         FROM session_message m JOIN session_v2 s ON s.id = m.session_id{source}
         {where([clause.format(block=block) for clause in clauses])}
         """
@@ -531,6 +534,24 @@ def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> N
     ).fetchall()
     for row in rows:
         block = json.loads(row["block"])
+        if args.json:
+            state = block.get("state") or {}
+            record = {
+                "session": row["session_id"],
+                "parent": row["parent_id"],
+                "agent": row["agent"],
+                "model": model_name(row["model"]),
+                "seq": row["seq"],
+                "time": format_time(row["time_created"]),
+                "name": block.get("name"),
+                "status": state.get("status"),
+                "input": state.get("input"),
+            }
+            output = tool_output(block)
+            if args.output or output.startswith("ERROR:"):
+                record["output"] = output
+            print(json.dumps(record, ensure_ascii=False))
+            continue
         print(
             f"{row['session_id']} [{row['seq']}] {format_time(row['time_created'])}  "
             f"{clip(tool_summary(block), None if args.full else 300)}"
@@ -544,6 +565,123 @@ def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> N
             print(f"  {clip(one_line(output), args.width * 2)}")
     if not rows:
         print("No tool calls matched.")
+
+
+def command_replies(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
+    """Print the reply that closed each user turn: the turn's last assistant text.
+
+    A turn runs from one user message to the next. Turns without assistant text (interrupted or
+    tool-only) yield nothing. Word counts split on whitespace and include code blocks.
+    """
+    if args.session:
+        args.session_id = resolve_session(connection, args.session)["id"]
+    clauses, params = session_filters(args)
+    time_clauses, time_params = time_filters(args, "m.time_created")
+    rows = connection.execute(
+        f"""
+        SELECT m.id, m.session_id, m.seq, m.type, m.time_created, m.data
+        FROM session_message m JOIN session_v2 s ON s.id = m.session_id
+        {where(clauses + time_clauses + ["m.type IN ('user', 'assistant')"])}
+        ORDER BY m.session_id, m.seq
+        """,
+        [*params, *time_params],
+    ).fetchall()
+
+    replies: list[tuple[sqlite3.Row, dict, str]] = []
+    last: tuple[sqlite3.Row, dict, str] | None = None
+    for row, data in zip(rows, message_data(connection, rows)):
+        if last and (row["type"] == "user" or row["session_id"] != last[0]["session_id"]):
+            replies.append(last)
+            last = None
+        if row["type"] != "assistant":
+            continue
+        text = "\n".join(
+            block.get("text") or ""
+            for block in data.get("content") or []
+            if block.get("type") == "text"
+        ).strip()
+        if text:
+            last = (row, data, text)
+    if last:
+        replies.append(last)
+
+    replies.sort(key=lambda reply: reply[0]["time_created"], reverse=True)
+    if args.limit:
+        replies = replies[: args.limit]
+    sessions = load_sessions(connection, list({row["session_id"] for row, _, _ in replies}))
+    for row, data, text in replies:
+        session = sessions[row["session_id"]]
+        model = model_name(json.dumps(data["model"])) if data.get("model") else "-"
+        words = len(text.split())
+        if args.json:
+            record = {
+                "session": row["session_id"],
+                "parent": session["parent_id"],
+                "agent": session["agent"],
+                "model": model,
+                "seq": row["seq"],
+                "time": format_time(row["time_created"]),
+                "words": words,
+                "text": text,
+            }
+            print(json.dumps(record, ensure_ascii=False))
+            continue
+        print(
+            f"{row['session_id']} [{row['seq']}] {format_time(row['time_created'])}  {model}  "
+            f"{words} words"
+        )
+        print(text if args.full else f"  {clip(one_line(text), args.width * 2)}")
+    if not replies:
+        print("No replies matched.")
+
+
+# The local reminder plugins (exact_plugins/lib/system-reminder.ts in the chezmoi source) journal
+# every reminder boundary in plugin storage: one kv row per session and model, keyed
+# reminders/v1/<session>/<url-encoded JSON [providerID, modelID]>. OpenCode prefixes plugin keys
+# with "plugin:<plugin ID as 4-digit hex UTF-16 code units>:" (packages/core/src/plugin/host.ts).
+REMINDER_KEY = re.compile(r"^plugin:((?:[0-9a-f]{4})+):reminders/v1/([^/]+)/(.+)$")
+
+
+def reminder_journals(connection: sqlite3.Connection) -> dict[str, list[str]]:
+    journals: dict[str, list[str]] = {}
+    for row in connection.execute(
+        "SELECT key, value FROM kv WHERE key LIKE 'plugin:%:reminders/v1/%'"
+    ):
+        match = REMINDER_KEY.match(row["key"])
+        if not match:
+            continue
+        plugin = "".join(
+            chr(int(match[1][index : index + 4], 16)) for index in range(0, len(match[1]), 4)
+        )
+        model = "/".join(json.loads(urllib.parse.unquote(match[3])))
+        entries = list((json.loads(row["value"]).get("entries") or {}).values())
+        sent = sum(1 for entry in entries if entry)
+        journals.setdefault(match[2], []).append(
+            f"{plugin}  {model}: {sent} sent, {len(entries) - sent} omitted"
+        )
+    return journals
+
+
+def command_reminders(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
+    if args.session:
+        args.session_id = resolve_session(connection, args.session)["id"]
+    clauses, params = session_filters(args)
+    time_clauses, time_params = time_filters(args, "s.time_updated")
+    # Sessions nobody prompted have no boundary to remind at.
+    clauses += time_clauses + [
+        "EXISTS (SELECT 1 FROM session_message m WHERE m.session_id = s.id AND m.type = 'user')"
+    ]
+    sessions = connection.execute(
+        f"SELECT s.* FROM session_v2 s {where(clauses)} ORDER BY s.time_updated DESC LIMIT ?",
+        [*params, *time_params, sql_limit(args.limit)],
+    ).fetchall()
+    journals = reminder_journals(connection)
+    for session in sessions:
+        print(session_line(session))
+        for line in journals.get(session["id"], ["no reminder journal"]):
+            print(f"  {line}")
+    if not sessions:
+        print("No sessions matched.")
 
 
 def command_info(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
@@ -856,7 +994,9 @@ def command_approvals(connection: sqlite3.Connection, args: argparse.Namespace) 
 
     if args.dir:
         print(f"project: {project_label(projects[0], duplicates)}  id: {projects[0]['id']}")
-        print("config: " + ", ".join(map(short_path, map(str, config_files(projects[0]["worktree"])))))
+        print(
+            "config: " + ", ".join(map(short_path, map(str, config_files(projects[0]["worktree"]))))
+        )
     repeated = []
     for (action, resource), effects in sorted(groups.items(), key=order):
         total = sum(map(len, effects.values()))
@@ -891,6 +1031,12 @@ def add_substring_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_json_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--json", action="store_true", help="print one JSON object per line, for jq"
+    )
+
+
 def add_session_filters(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group("session filters")
     group.add_argument(
@@ -915,7 +1061,9 @@ def parse_args() -> argparse.Namespace:
             "Typical flow: 'list' or 'search' to identify a session, then 'show ID --grep TERM' "
             "or 'show ID --range A:B' to read it; 'tools ID' for its tool calls and 'info ID' "
             "for its permission state; 'approvals' audits saved 'Allow always' rules across "
-            "projects. Message numbers in [brackets] are seq values."
+            "projects. For cross-session analysis, pipe 'tools --json' or 'replies --json' "
+            "into jq, and use 'reminders' for reminder delivery. Message numbers in [brackets] "
+            "are seq values."
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1008,7 +1156,41 @@ def parse_args() -> argparse.Namespace:
     tools.add_argument("--roots", action="store_true", help="exclude child sessions")
     add_limit(tools, 40, "tool calls")
     tools.add_argument("--width", type=int, default=160, help="half the output line limit")
+    add_json_option(tools)
     tools.set_defaults(handler=command_tools, session_id=None)
+
+    replies = commands.add_parser(
+        "replies",
+        help="list the reply that closed each user turn, newest first",
+        description=(
+            "A turn's reply is its last assistant text before the next user message. Word "
+            "counts split on whitespace and include code blocks."
+        ),
+    )
+    replies.add_argument("session", nargs="?", help="only this session (ID or slug)")
+    replies.add_argument("--full", action="store_true", help="print complete reply text")
+    add_session_filters(replies)
+    replies.add_argument("--roots", action="store_true", help="exclude child sessions")
+    add_limit(replies, 40, "replies")
+    replies.add_argument("--width", type=int, default=160, help="half the text line limit")
+    add_json_option(replies)
+    replies.set_defaults(handler=command_replies, session_id=None)
+
+    reminders = commands.add_parser(
+        "reminders",
+        help="show which local reminder plugins reached each session",
+        description=(
+            "Reads the journals the local reminder plugins keep per session and model. 'sent' "
+            "counts boundaries (user messages or tool-result batches) that received reminder "
+            "text; 'omitted' counts boundaries the plugin chose to skip. Only prompted "
+            "sessions are listed; 'no reminder journal' means no plugin recorded a boundary."
+        ),
+    )
+    reminders.add_argument("session", nargs="?", help="only this session (ID or slug)")
+    add_session_filters(reminders)
+    reminders.add_argument("--roots", action="store_true", help="exclude child sessions")
+    add_limit(reminders, 30, "sessions")
+    reminders.set_defaults(handler=command_reminders, session_id=None)
 
     info = commands.add_parser(
         "info",
