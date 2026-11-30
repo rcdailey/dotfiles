@@ -11,7 +11,7 @@
   sibling implementations of the same pattern; dependent docs, tests, config, and generated files;
   related history, tickets, and upstream notes. Fix what the request implies, such as stale
   references and siblings with the same defect; report the rest as adjacent work. In the report,
-  state what you searched and the hit count, including zero.
+  state what you searched and the hit count, including zero, in one clause.
 - MUST NOT substitute a different approach when the requested one turns out to be hard, blocked, or
   unworkable. Full stop, report what blocked you and the options you see, and wait for direction. A
   change of direction requires explicit approval. Subagents report `blocked` to their caller instead
