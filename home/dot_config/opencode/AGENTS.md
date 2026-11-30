@@ -47,8 +47,14 @@ rg --hidden -g "!**/.git/**"    # include dot-directories
 ## OpenCode Sessions
 
 - To find or read past OpenCode sessions, MUST use `opencode-sessions` (`list`/`search` to identify,
-  `show` to read, `tools` for tool calls; see `--help`) instead of raw `opencode.db` queries. Fall
-  back to read-only SQL only when it cannot answer.
+  `show` to read, `tools` for tool calls; see `--help`) instead of raw `opencode.db` queries. When
+  it cannot answer, apply User-Maintained CLIs.
+
+## User-Maintained CLIs
+
+- The user maintains the commands whose source lives in `~/.local/share/chezmoi` under `scripts/` or
+  `home/dot_local/bin/`. When one cannot answer the current need and you cannot edit its source,
+  report the missing capability and any workaround you used to your caller.
 
 ## Git History
 
