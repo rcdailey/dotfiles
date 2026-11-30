@@ -206,6 +206,9 @@ Cleanup, after fetching:
   calls.
 - After acceptance, commit at a major component boundary only when authorized.
 - Start a fresh session when the full implementation history adds more context than value.
+- When a user-maintained CLI cannot answer the current need, or a subagent reports such a gap,
+  extend its source as part of the task, then use the extended command. MUST NOT work around the gap
+  with raw data access or one-off scripts.
 
 ## Independent acceptance audit
 
