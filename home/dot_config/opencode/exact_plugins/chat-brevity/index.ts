@@ -12,14 +12,16 @@ const CALIBRATION = [
   "Do not invent intent. No extra tutorial or recap; stop when complete.",
 ].join(" ");
 
-const ANTHROPIC_BUDGET = [
-  "Hard length budget: under 120 words, unless the user asked for depth or the answer cannot fit.",
-  "Verbosity is your dominant failure mode; length reads as padding, not thoroughness. Write the",
-  "reply you would send if the user answered your draft with `TLDR`: same answer, same key reason,",
-  "no scaffolding.",
+// Word ceilings were ignored (45% of replies exceeded 120 words); a model cannot count while it
+// writes, but it can check a reply's shape.
+const ANTHROPIC_LENGTH = [
+  "Verbosity is your dominant failure mode; length reads as padding, not thoroughness. The first",
+  "sentence answers; the rest is the key reason and caveats that change the conclusion. Mention",
+  "process (searches, checks run) only as evidence, in one clause. No closing recap. Write the",
+  "reply you would send if the user answered your draft with `TLDR`.",
 ].join(" ");
 
-const DEFAULT_BUDGET = [
+const DEFAULT_LENGTH = [
   "Optimize for first-pass comprehension, not minimum length; keep the one example or caveat that",
   "prevents a wrong inference.",
 ].join(" ");
@@ -39,8 +41,8 @@ export const ChatBrevity = {
   setup: (ctx) =>
     injectReminders(ctx, {
       text: (model, phase) => {
-        const budget = model.providerID === "anthropic" ? ANTHROPIC_BUDGET : DEFAULT_BUDGET;
-        return phase === "turn" ? wrap(CALIBRATION, budget, CLOSING) : wrap(CALIBRATION, budget);
+        const length = model.providerID === "anthropic" ? ANTHROPIC_LENGTH : DEFAULT_LENGTH;
+        return phase === "turn" ? wrap(CALIBRATION, length, CLOSING) : wrap(CALIBRATION, length);
       },
       primaryOnly: true,
     }),
