@@ -189,7 +189,8 @@ Cleanup, after fetching:
   do not ask again. Stop only for a decision on user-visible behavior, public contracts, or data
   survival that the request, plan, tickets, and prior answers leave open; for an action that needs
   explicit authorization (commit, push, destructive or external effects); for a question another
-  section requires (worktree choice, audit gaps); or for a Core Rules blocker. Batch every open
+  section requires (worktree choice, audit gaps); at a workstream checkpoint (Direct
+  implementation); or for a Core Rules blocker. Batch every open
   decision into one stop; never work around a missing decision.
 - Never ask what code, docs, history, or tickets can answer; investigate, then state the answer and
   any decision it leaves.
@@ -206,7 +207,10 @@ Cleanup, after fetching:
   MUST NOT delegate file modifications.
 - Keep independently reviewable work in separate acceptance and commit slices; slices are not agent
   calls.
-- After acceptance, commit at a major component boundary only when authorized.
+- Workstream checkpoint: when a workstream of a multi-workstream plan passes its targeted checks,
+  stop before the next one. Report its outcome and the files to review, and ask to commit it. Start
+  the next workstream only after the user replies. An explicit user instruction to batch
+  workstreams overrides this.
 - Start a fresh session when the full implementation history adds more context than value.
 - When a user-maintained CLI cannot answer the current need, or a subagent reports such a gap,
   extend its source as part of the task, then use the extended command. MUST NOT work around the gap

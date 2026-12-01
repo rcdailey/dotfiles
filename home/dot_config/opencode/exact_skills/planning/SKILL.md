@@ -110,6 +110,10 @@ map", not "`index.ts` imports the map and registers an agent transform".
 - Preserve independent dependency branches; do not group unrelated foundations into a global phase.
 - Group coherent outcomes into workstreams. Slices retain independently reviewable boundaries;
   combine artifacts only when owner, persistence boundary, and stable test seam are inseparable.
+- Make each workstream one commit: it ends with the build and its checks passing, without the
+  workstreams after it, and its estimated diff stays under about 500 changed lines outside generated
+  files; split any that cannot. When a plan covers several tickets, keep each ticket's work in its
+  own workstreams (build agent: workstream checkpoint).
 - Slices organize implementation, not agent calls or sessions. Leave auditor routing to the
   acceptance protocol and verification partitioning to the auditor.
 - State finite unions and transition matrices once at their owning contract. Consumer slices
