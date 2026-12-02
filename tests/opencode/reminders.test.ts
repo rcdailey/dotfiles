@@ -248,7 +248,8 @@ test("fallback uses each plugin's scope and the actual request model", async () 
     expect(JSON.stringify(messages).includes("first-pass comprehension")).toBe(!parentID);
     const sonnet = await host.context([user()], { providerID: "anthropic", id: "claude-sonnet-5" });
     expect(JSON.stringify(sonnet)).toContain("Read, search, and edit");
-    expect(JSON.stringify(sonnet).includes("under 120 words")).toBe(!parentID);
+    expect(JSON.stringify(sonnet).includes("Follow Chat Style")).toBe(!parentID);
+    expect(JSON.stringify(sonnet)).not.toContain("first-pass comprehension");
   }
 });
 
