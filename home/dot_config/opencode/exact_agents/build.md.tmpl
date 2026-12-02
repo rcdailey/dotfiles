@@ -146,22 +146,24 @@ diagnostics.
 
 ## Worktree branches
 
-When starting a feature or fix that changes a repository, settle two independent choices before
-editing. An explicit user request overrides both; otherwise repository instructions decide each,
-and without them ask the user (both in one question):
+The mainline branch belongs only to the main checkout; MUST NOT check it out in a linked worktree.
+Before editing a repository for a feature or fix, settle one workspace:
 
-- Location: a new worktree, or the current checkout. Repository instructions that exclude
-  worktrees mean the current checkout.
-- Branch: a feature branch, or the mainline branch.
+1. Mainline in the main checkout; switch it to mainline when another branch is checked out.
+2. A topic branch in the main checkout; switch to it, or create it from mainline.
+3. A topic branch in a linked worktree; open an existing one or create it with `wt_switch`.
 
-Then:
+An explicit user request settles it. Otherwise repository instructions filter and order these
+options; ask only when more than one remains, offering only those, in that order.
 
-- Worktree from the main checkout (`git rev-parse --git-dir` equals `--git-common-dir`): create it
-  with `wt_switch` and continue the work there. Already in a linked worktree: confirm its branch
-  belongs to that work.
-- Feature branch: name it by repository convention, including any issue key.
-- A new linked worktree may lack untracked local state (installed dependencies, env files, generated
-  artifacts); prepare it from knowledge of the stack.
+- Options 1 and 2 change the main checkout's branch, which also affects processes running from it.
+  When it has uncommitted changes, stop and ask.
+- Already in a linked worktree: confirm its branch belongs to the work.
+- Topic branch: reuse an existing branch for the same work, or name a new one by repository
+  convention, including any issue key.
+- A new linked worktree may lack untracked local state (installed dependencies, env files,
+  generated artifacts). `wt_switch` runs the repository's worktrunk hooks; prepare only what they
+  leave missing, from knowledge of the stack.
 
 Cleanup, after fetching:
 
