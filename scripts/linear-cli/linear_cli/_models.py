@@ -124,6 +124,10 @@ class Issue:
     project_state: str | None = None
     milestone_name: str | None = None
     documents: list[dict] = field(default_factory=list)
+    # Work-order positions, lower first: sort_order is workspace-wide (every manually ordered
+    # list); sub_issue_sort_order applies only among the parent's sub-issues.
+    sort_order: float | None = None
+    sub_issue_sort_order: float | None = None
 
     @classmethod
     def from_graphql(cls, data: dict) -> Self:
@@ -160,6 +164,8 @@ class Issue:
             project_state=project.get("state"),
             milestone_name=(data.get("projectMilestone") or {}).get("name"),
             documents=(data.get("documents") or {}).get("nodes", []),
+            sort_order=data.get("sortOrder"),
+            sub_issue_sort_order=data.get("subIssueSortOrder"),
         )
 
 

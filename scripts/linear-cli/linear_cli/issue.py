@@ -23,6 +23,7 @@ from linear_cli._queries import (
     ISSUE_SEARCH_QUERY,
     ISSUE_UPDATE_MUTATION,
     ISSUES_QUERY,
+    MANUAL_ORDER,
 )
 from linear_cli._render import (
     echo_comments,
@@ -147,7 +148,9 @@ def _show_issues(opts: _IssueQuery, term: str | None) -> None:
     }
     if term is None:
         query, path = ISSUES_QUERY, "issues"
-        field = f"issues(filter: $filter, first: $first) {{ {ISSUE_CONNECTION} }}"
+        variables["sort"] = MANUAL_ORDER
+        field_vars["sort"] = ("[IssueSortInput!]", MANUAL_ORDER)
+        field = f"issues(filter: $filter, sort: $sort, first: $first) {{ {ISSUE_CONNECTION} }}"
     else:
         query, path = ISSUE_SEARCH_QUERY, "searchIssues"
         variables["term"] = term
@@ -293,7 +296,7 @@ def cli() -> None:
 @cli.command("list")
 @_filter_options
 def list_issues(**options: Any) -> None:
-    """List issues with optional filters."""
+    """List issues with optional filters, in work order (Linear's manual order)."""
     _show_issues(_IssueQuery(**options), None)
 
 
@@ -363,9 +366,11 @@ def _view_one(issue_id: str, include_comments: bool) -> None:
     click.echo(issue_times_text(issue))
     if issue.children:
         click.echo("")
-        click.echo(f"sub-issues ({len(issue.children)}):")
-        for child in issue.children:
-            echo_issue_summary(Issue.from_graphql(child), indent="  ")
+        click.echo(f"sub-issues ({len(issue.children)}, in work order):")
+        children = [Issue.from_graphql(child) for child in issue.children]
+        children.sort(key=lambda c: (c.sub_issue_sort_order is None, c.sub_issue_sort_order or 0.0))
+        for child in children:
+            echo_issue_summary(child, indent="  ")
     if issue.documents:
         click.echo("")
         click.echo(f"documents ({len(issue.documents)}):")
@@ -709,6 +714,151 @@ def update(
     if edit_path:
         edit_path.unlink(missing_ok=True)
     click.echo(f"updated {issue.get('identifier')}  {issue.get('title')}")
+
+
+@cli.command("order")
+@click.argument("issue_ids", nargs=-1, required=True)
+@click.option(
+    "--sub-issues",
+    is_flag=True,
+    help=(
+        "Order among their shared parent's sub-issues; without it, the order applies in every "
+        "manually ordered list (project, milestone, team, cycle)."
+    ),
+)
+def order(issue_ids: tuple[str, ...], sub_issues: bool) -> None:
+    """Put issues in work order, first to last; moves only issues out of sequence."""
+    if len(issue_ids) < 2:
+        raise click.UsageError("name at least two issues, first to last")
+    field = "subIssueSortOrder" if sub_issues else "sortOrder"
+    nodes = _order_nodes(issue_ids, field)
+    identifiers = [node["identifier"] for node in nodes]
+    if len({node["id"] for node in nodes}) < len(nodes):
+        die(f"each issue may appear once: {' '.join(identifiers)}")
+    parents = [(node.get("parent") or {}).get("identifier") for node in nodes]
+    if sub_issues and (None in parents or len(set(parents)) > 1):
+        listing = ", ".join(f"{i} -> {p or 'none'}" for i, p in zip(identifiers, parents))
+        die(f"--sub-issues needs issues with one shared parent; parents: {listing}")
+    scope = f" under {parents[0]}" if sub_issues else ""
+
+    # Reads shortly after a write can return positions from before it, so success is reported
+    # only once a read after the last write shows the requested order.
+    moved: set[int] = set()
+    for attempt in range(_ORDER_ATTEMPTS):
+        if attempt:
+            nodes = _order_nodes(issue_ids, field)
+        positions = [node.get(field) for node in nodes]
+        moves = _work_order_moves(positions)
+        if not moves:
+            break
+        final = [moves.get(index, position) for index, position in enumerate(positions)]
+        for index in range(1, len(final)):
+            if not final[index - 1] < final[index]:
+                die(
+                    f"no room to place {identifiers[index]} after {identifiers[index - 1]}; "
+                    "their positions are too close"
+                )
+        _apply_positions(nodes, field, moves)
+        moved.update(moves)
+    else:
+        die(f"Linear still reports {' '.join(identifiers)} out of order; rerun the command")
+
+    if not moved:
+        click.echo(f"already in order{scope}: {' '.join(identifiers)}")
+        return
+    click.echo(f"ordered{scope}: {' '.join(identifiers)}")
+    click.echo(f"moved: {' '.join(identifiers[index] for index in sorted(moved))}")
+
+
+# Each attempt reads positions and writes the moves; a final read must confirm the order.
+_ORDER_ATTEMPTS = 3
+
+
+def _order_nodes(issue_refs: tuple[str, ...], field: str) -> list[dict]:
+    """Read each issue's ID, identifier, parent, and position ``field`` in one request."""
+    batch = Batch()
+    getters = [
+        batch.issue(ref, f"id identifier {field} parent {{ identifier }}") for ref in issue_refs
+    ]
+    batch.run()
+    return [get() for get in getters]
+
+
+def _apply_positions(nodes: list[dict], field: str, moves: dict[int, float]) -> None:
+    """Write new positions for the moved issues in one mutation request."""
+    decls, fields, variables = [], [], {}
+    for index, position in moves.items():
+        decls += [f"$i{index}: String!", f"$v{index}: IssueUpdateInput!"]
+        fields.append(f"u{index}: issueUpdate(id: $i{index}, input: $v{index}) {{ success }}")
+        variables[f"i{index}"] = nodes[index]["id"]
+        variables[f"v{index}"] = {field: position}
+    # Linear applies a mutation document atomically, so a failure moves no issue.
+    mutation = f"mutation({', '.join(decls)}) {{\n  " + "\n  ".join(fields) + "\n}"
+    try:
+        data = execute(mutation, variables)
+    except LinearError as exc:
+        die(str(exc))
+    if not all((data.get(f"u{index}") or {}).get("success") for index in moves):
+        die("issue order update failed")
+
+
+# Largest gap between a moved issue and the kept issue it follows. Positions Linear assigns
+# are typically hundreds apart, so a moved issue rarely passes an issue that was not named.
+_ORDER_STEP = 1.0
+
+
+def _work_order_moves(positions: list[float | None]) -> dict[int, float]:
+    """Return new positions, by index, for the issues that must move so positions increase.
+
+    The longest run of issues already in sequence keeps its positions; on ties the run that
+    keeps later issues wins, so `order A B` with B first moves A next to B. Every other issue
+    moves just after the kept issue before it, or just before the next kept issue when it
+    precedes them all. Issues without a position always move. The caller must check that the
+    result increases: floating-point positions can run out of room between close neighbors.
+    """
+    count = len(positions)
+    # run[i]: length of the longest increasing run of positioned issues that starts at i.
+    run = [0] * count
+    successor: list[int | None] = [None] * count
+    for i in reversed(range(count)):
+        if positions[i] is None:
+            continue
+        run[i] = 1
+        for j in range(i + 1, count):
+            if positions[j] is not None and positions[j] > positions[i] and run[j] + 1 >= run[i]:
+                run[i], successor[i] = run[j] + 1, j
+    kept: set[int] = set()
+    start = max(range(count), key=lambda i: (run[i], i))
+    cursor: int | None = start if run[start] else None
+    while cursor is not None:
+        kept.add(cursor)
+        cursor = successor[cursor]
+
+    moves: dict[int, float] = {}
+    index = 0
+    while index < count:
+        if index in kept:
+            index += 1
+            continue
+        end = index
+        while end < count and end not in kept:
+            end += 1
+        size = end - index
+        # A moved group sits between kept issues, so its neighbors keep their positions.
+        low = positions[index - 1] if index else None
+        high = positions[end] if end < count else None
+        if low is not None and high is not None:
+            step = min(_ORDER_STEP, (high - low) / (size + 1))
+            values = [low + step * (n + 1) for n in range(size)]
+        elif low is not None:
+            values = [low + _ORDER_STEP * (n + 1) for n in range(size)]
+        elif high is not None:
+            values = [high - _ORDER_STEP * (size - n) for n in range(size)]
+        else:
+            values = [_ORDER_STEP * n for n in range(size)]
+        moves.update(zip(range(index, end), values))
+        index = end
+    return moves
 
 
 def _estimate_value(raw: str) -> float | None:
