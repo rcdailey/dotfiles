@@ -56,7 +56,7 @@ def list_milestones(project: str) -> None:
 @click.option("--limit", default=20, show_default=True, help="Maximum issues to show.")
 @click.option("--all", "show_all", is_flag=True, help="Show every issue, ignoring --limit.")
 def view_milestone(milestone_name: str, project: str, limit: int, show_all: bool) -> None:
-    """View a milestone and its issues: open work first, newest update first."""
+    """View a milestone and its issues: open ones in work order, then closed, newest first."""
     ms_node = _lookup_milestone(
         milestone_name,
         project,

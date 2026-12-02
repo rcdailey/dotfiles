@@ -4,7 +4,7 @@ description: >-
   Use when operating on Linear via the `linear` CLI: issues, projects, milestones,
   project updates, documents, comments, relations, links, labels, teams, states.
   Triggers on Linear issue keys (`ENG-`, `OPS-`), "file a ticket",
-  "create/update/search issues", "list milestones", "project update",
+  "create/update/search issues", "order/rank/sequence issues", "list milestones", "project update",
   "link a PR to the issue", or any task naming Linear. Do NOT use for GitHub Issues,
   Jira, or other trackers.
 ---
@@ -80,6 +80,26 @@ directions.
 ## Sub-issues
 
 `linear issue view` shows the parent and sub-issues inline; no separate lookup is needed.
+
+## Work order
+
+To say which issues get done first, use `issue order`, not priority or `blocked-by` relations (those
+express importance and hard dependencies, not sequence).
+
+- Each issue has one workspace-wide position, so the order holds in every manually ordered list
+  (project, milestone, team, cycle). Only named issues that are out of sequence move; unnamed issues
+  between them keep their place. To sequence a whole milestone, name every open issue in it.
+- `--sub-issues` orders a parent's sub-issues instead; that position is separate from the list
+  position.
+- `issue list`, `project view`, and `milestone view` show open issues in work order, so the top open
+  issue is the next to work on; `issue view` shows sub-issues in sub-issue order. `issue search`
+  ranks by relevance instead.
+- When an open list's order does not look deliberate, propose a sequence with a one-line reason per
+  move, and run `issue order` only after the user approves it. Signs: newest issues on top (Linear's
+  default for new issues), an issue above one it is blocked by, in-progress work below unstarted
+  work, or high priority below low.
+- A team setting can move an issue to the top or bottom of the order when its status changes; check
+  the order after status changes when the sequence matters.
 
 ## Milestones
 

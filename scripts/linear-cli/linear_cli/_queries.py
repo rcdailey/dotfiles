@@ -65,11 +65,13 @@ query LabelGroups($filter: IssueLabelFilter) {
 }
 """
 
-# Fields echo_issue_summary renders; keep list queries to exactly this set.
+# Fields echo_issue_summary renders, plus the work-order position views sort by; keep list
+# queries to exactly this set.
 ISSUE_SUMMARY_FIELDS = """
       id
       identifier
       title
+      sortOrder
       priority
       estimate
       url
@@ -88,10 +90,13 @@ ISSUE_SUMMARY_FIELDS = """
 ISSUE_CONNECTION = f"pageInfo {{ hasNextPage endCursor }} nodes {{ {ISSUE_SUMMARY_FIELDS} }}"
 
 ISSUES_QUERY = f"""
-query Issues($filter: IssueFilter, $first: Int, $after: String) {{
-  issues(first: $first, after: $after, filter: $filter) {{ {ISSUE_CONNECTION} }}
+query Issues($filter: IssueFilter, $sort: [IssueSortInput!], $first: Int, $after: String) {{
+  issues(first: $first, after: $after, filter: $filter, sort: $sort) {{ {ISSUE_CONNECTION} }}
 }}
 """
+
+# Linear's manual order: ascending Issue.sortOrder, the work order `issue order` sets.
+MANUAL_ORDER = [{"manual": {"order": "Ascending"}}]
 
 ISSUE_SEARCH_QUERY = f"""
 query SearchIssues($term: String!, $filter: IssueFilter, $first: Int, $after: String) {{
@@ -163,6 +168,7 @@ query Issue($id: String!, $withComments: Boolean!) {
       nodes {
         identifier
         title
+        subIssueSortOrder
         state { name }
         priority
         assignee { name }
@@ -427,7 +433,7 @@ PROJECT_UPDATE_FIELDS = "id body health createdAt user { name }"
 PROJECT_ISSUE_CONNECTION = """
     pageInfo { hasNextPage endCursor }
     nodes {
-      identifier title estimate createdAt startedAt completedAt updatedAt
+      identifier title sortOrder estimate createdAt startedAt completedAt updatedAt
       state { name type }
       assignee { name }
       projectMilestone { id }
