@@ -137,6 +137,15 @@ Zsh loads: `.zshenv` -> `.zshrc` -> numbered configs in `dot_config/exact_zsh/`
 
 ## Upstream References
 
+Sync commands start from the SHA in the newest `Upstream: <owner>/<repo>@<sha>` line of this repo's
+commit messages; every sync commit ends with that line for the newest upstream commit it reviewed.
+
+### planning skill interview (upstream sync)
+
+The Interview section of `home/dot_config/opencode/exact_skills/planning/SKILL.md` absorbs the
+grilling skill from [mattpocock/skills](https://github.com/mattpocock/skills) by intent, with no
+copy of upstream text. Port upstream changes with `.opencode/commands/sync-grilling.md`.
+
 ### humanizer skill (upstream sync)
 
 `home/dot_config/opencode/exact_skills/humanizer/SKILL.md` is a semantic compression of

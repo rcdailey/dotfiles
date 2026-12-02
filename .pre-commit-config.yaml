@@ -65,7 +65,7 @@ repos:
     name: Ban "caveat" in OpenCode config
     entry: (?i)caveat
     language: pygrep
-    files: ^home/dot_config/opencode/
+    files: ^(home/dot_config/opencode/|\.opencode/)
 
 # Markdown formatting
 - repo: https://github.com/DavidAnson/markdownlint-cli2

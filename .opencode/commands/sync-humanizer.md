@@ -12,12 +12,12 @@ over size. Upstream owns pattern detection; local sections own OpenCode delivery
 
 ### 1. Check for upstream changes
 
-Use `git log` on the local SKILL.md to find the last sync point (look for commits mentioning "sync",
-"upstream", "humanizer", or the initial commit that added the file).
+The last synced upstream commit is the SHA in the newest `Upstream: blader/humanizer@<sha>` line of
+this repository's commit messages (`git log -1 --grep`). If none exists, stop and report it.
 
-Use `gh api` to list commits on `blader/humanizer` for `SKILL.md` since that date. Inspect linked
-issues and PRs when commit messages do not explain the behavioral reason. If nothing changed, stop
-and tell the user the skill is up to date.
+Use `gh api` to compare that SHA with upstream `main` and keep the commits that change `SKILL.md`.
+Inspect linked issues and PRs when commit messages do not explain the behavioral reason. If nothing
+changed, stop and tell the user the skill is up to date.
 
 ### 2. Confirm with user
 
@@ -88,7 +88,9 @@ and review again.
 ### 7. Report
 
 Tell the user what was synced: new or modified patterns, safeguards, examples, and structural
-changes. Call out upstream content intentionally omitted as duplication or runtime ceremony.
+changes. Call out upstream content intentionally omitted as duplication or runtime ceremony. Give
+the `Upstream: blader/humanizer@<sha>` line for the newest reviewed upstream commit; the commit that
+lands the sync ends its message with it.
 
 ## Rules
 

@@ -1,12 +1,15 @@
 ---
 name: planning
 description: >-
-  Use when the user asks to plan, design, scope, or spec a change before implementation, or before
-  Plannotator review of a plan file. Covers design readiness, the plan contract, and approval.
+  Use when the user asks to plan, design, scope, or spec a change before implementation, asks to be
+  grilled or interviewed about a plan, decision, or idea, or before Plannotator review of a plan
+  file. Covers discovery, the design interview, the plan contract, and approval.
 ---
 
-Design the change, write an implementation-ready plan file, and get it approved in Plannotator.
-Infer the subject from the conversation.
+Gather the facts, interview the user until every open decision is settled, then write an
+implementation-ready plan file and get it approved in Plannotator. Infer the subject from the
+conversation. When the subject is not a code change, run only the interview: skip codebase
+discovery, the plan file, and review.
 
 ## Plan file
 
@@ -37,36 +40,55 @@ A nonzero exit without that line is a tool failure: report it; do not treat it a
 - Until the plan is approved, inspect source and use read-only discovery only. Do not implement, run
   source-rewriting checks, mutate external systems, commit, or push. Shell access is for inspection,
   not a read-only sandbox.
-- File writes are limited to the plan file. Do not modify other documentation or agent rules.
+- File writes are limited to the plan file and glossary terms the interview settles. Do not modify
+  other documentation or agent rules.
 - Split review feedback by intent. Revise plan text only for content the plan owns: decisions,
   scope, boundaries, and work. Answer questions and discussion in chat, never in the plan. Rerun the
   review only when the plan changed or approval can proceed; when discussion remains open, answer
   and stop.
 - After approval, implement under Implementation scope with the approved plan file and notes.
 
-## Design readiness
-
-- Before discovery, inventory settled user-visible behavior, valued data, constraints, and
-  non-goals. Include generated-content consistency, recovery, retries, and later turns, not only UI.
-- Ask only about gaps that change user-visible behavior, data survival, or allowed outcomes. The
-  user owns product decisions; you own technical choices. Do not ask them to choose schemas,
-  storage, migration structure, state representations, or retry machinery.
-- Ask one question per independent decision; batch independent questions in one tool call. If one
-  answer changes another question's options, ask only the upstream question first.
-- Use ordinary product language and observable consequences. Put the recommendation first; use a
-  concrete scenario when needed. Every option must preserve settled scope and safety invariants.
-- Resolve repository facts directly. Use a conservative, reversible default for technical unknowns
-  when valid and record the assumption. Resolve choices that affect contracts or acceptance; leave
-  internal choices to implementation.
-
 ## Discovery
+
+Before discovery, inventory settled user-visible behavior, valued data, constraints, and non-goals.
+Include generated-content consistency, recovery, retries, and later turns, not only UI.
 
 Inspect enough current code and documentation to trace affected flows, constraints, exact symbols,
 migrations, generated artifacts, and durable tests. Derive architecture from repository evidence and
-settled product decisions, not from plan templates. For each new mechanism (interface member, result
-type, collection, or flow path), name the existing code that handles the same kind of behavior and
-extend it, or record with the slice why it cannot hold the case. If evidence contradicts a settled
-decision, report the conflict and resolve it before submission; do not silently narrow the outcome.
+settled decisions, not from plan templates. For each new mechanism (interface member, result type,
+collection, or flow path), name the existing code that handles the same kind of behavior and extend
+it, or record with the slice why it cannot hold the case. If evidence contradicts a settled
+decision, report the conflict and resolve it in the interview; do not silently narrow the outcome.
+
+Discovery ends with the open decisions: choices the request, settled answers, and evidence leave
+unsettled that the plan's human part would state (see Interview).
+
+## Interview
+
+Interview before drafting the plan; questions about a drafted plan become confirmations of your own
+choices. The interview finds every major issue before approval, so none surfaces during
+implementation.
+
+- Ask about a decision when changing it after work starts would redo approved work or break what
+  another component or person relies on: user-visible behavior, architecture (which component owns
+  what, how components connect, added or removed dependencies), boundaries visible outside the
+  codebase, and data survival. Decide internal structure, algorithms, names, and library use
+  yourself and record them below the plan's rule.
+- Facts are yours: look them up, never ask for them. Decisions are the user's: never answer one
+  yourself. Use a conservative, reversible default for a technical unknown that affects no contract
+  or acceptance outcome, and record the assumption.
+- Ask in rounds. A round holds every open decision whose prerequisites are settled; a question whose
+  options depend on another open question waits for a later round. After each answer, recompute the
+  round from what is now settled.
+- Ask in chat, not with the question tool, so the user can answer in their own words. Number each
+  question with a short title; state its options and their observable consequences in ordinary
+  language, with a concrete scenario when needed; then give your recommended answer. Word each
+  question so "yes" accepts the recommendation. Separate questions with a horizontal rule. Every
+  option must preserve settled scope and safety invariants.
+- Load the `domain-modeling` skill. Update the glossary when the interview settles a term; put
+  decision records the interview settles into the plan's work, written after approval.
+- The interview ends when no open decision remains and nothing is silently assumed. A change with no
+  open decision needs no questions.
 
 ## Plan contract
 
@@ -172,6 +194,5 @@ map", not "`index.ts` imports the map and registers an agent transform".
 - Check the draft against the fidelity inventory. Confirm concrete touchpoints, complete lifecycles,
   independent boundaries, dependency order, and observable acceptance for every settled outcome.
 
-- Resolve technical gaps directly; ask only for product decisions. Submit only when no product
-  decision or contract-affecting technical choice remains. Preserve approved outcomes when revising
-  a plan after implementation feedback; identify changes that need renewed approval.
+- Submit only when the interview left no open decision. Preserve approved outcomes when revising a
+  plan after implementation feedback; identify changes that need renewed approval.
