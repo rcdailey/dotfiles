@@ -568,9 +568,9 @@ organized by owner")
 
 **Problem:** The text describes itself instead of its subject. Mention a previous version only in
 changelogs, release notes, migration guides, and other documents about change. Keep a source credit
-the reader can follow; cut the account of how you worked. Keep a caveat that changes what the reader
-should do. State a convention only when the reader cannot infer it, and state it once. A single
-description of the page is *weak alone*.
+the reader can follow; cut the account of how you worked. Keep a warning or limit that changes what
+the reader should do. State a convention only when the reader cannot infer it, and state it once. A
+single description of the page is *weak alone*.
 
 > Before: This function was added to replace the previous approach of iterating through all items,
 > which caused O(n²) performance.
@@ -739,7 +739,7 @@ Formality scales to audience without reaching either extreme:
 ### Structural Habits
 
 - Bullet points and numbered lists for genuine enumeration (not as style flourish)
-- Parenthetical asides for de-emphasized content, caveats, and qualifications (not em dashes)
+- Parenthetical asides for de-emphasized content, limits, and qualifications (not em dashes)
 - Colon before lists and elaborations
 - Short paragraphs; long messages are long because of many short paragraphs
 - Single-sentence paragraphs are normal when a fact, correction, or question stands on its own

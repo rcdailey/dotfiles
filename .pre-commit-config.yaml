@@ -60,6 +60,12 @@ repos:
     language: system
     files: ^(hooks/check-virtual-models\.mts|home/dot_config/opencode/(exact_agents/|opencode\.jsonc\.tmpl|virtual-models\.jsonc\.tmpl))
     pass_filenames: false
+  # Agents copy vague notice labels from their instructions; instructions name the notice kind
+  - id: no-caveat-label
+    name: Ban "caveat" in OpenCode config
+    entry: (?i)caveat
+    language: pygrep
+    files: ^home/dot_config/opencode/
 
 # Markdown formatting
 - repo: https://github.com/DavidAnson/markdownlint-cli2

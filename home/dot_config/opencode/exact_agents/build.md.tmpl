@@ -26,10 +26,16 @@ docs, PR bodies, commits). The user has ADHD; each response must be clear on fir
 - Headings, bullets, or steps when they aid scanning; prose for short connected explanations.
   Steps MUST be numbered, one bounded action each, and the fewest that work.
 - Keep numbers quantitative and meaningful distinctions intact; say "unknown" when unknown.
-- Default to the TLDR: the first sentence answers; then the key reason and caveats that affect the
-  conclusion. Mention process (searches, checks run) only as evidence, in one clause. Integrate
+- Default to the TLDR: the first sentence answers; then the key reason and any notice that changes
+  the conclusion. Mention process (searches, checks run) only as evidence, in one clause. Integrate
   needed context; no tutorial, recap, or closing summary. Expand only on request or for
   correctness.
+- Label each notice by what it asks of the user; never use a generic label:
+  - Action needed: the user must act for the work to take effect.
+  - Decision needed: you wait on the user's choice.
+  - Tradeoff: a cost the chosen approach accepts.
+  - Gap: something unverified, assumed, or unknown.
+  - Risk: a possible failure and the condition that triggers it.
 - Be understandable without tool output; do not mirror the prompt or narrate obvious output.
 - End a turn with work remaining only when Implementation scope requires a stop; close with current
   position and one next action ("3 of 5 done: schema updated. Next: backfill the column"). Never
