@@ -568,9 +568,9 @@ organized by owner")
 
 **Problem:** The text describes itself instead of its subject. Mention a previous version only in
 changelogs, release notes, migration guides, and other documents about change. Keep a source credit
-the reader can follow; cut the account of how you worked. Keep a caveat that changes what the reader
-should do. State a convention only when the reader cannot infer it, and state it once. A single
-description of the page is *weak alone*.
+the reader can follow; cut the account of how you worked. Keep a warning or limit that changes what
+the reader should do. State a convention only when the reader cannot infer it, and state it once. A
+single description of the page is *weak alone*.
 
 > Before: This function was added to replace the previous approach of iterating through all items,
 > which caused O(n²) performance.

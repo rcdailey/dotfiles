@@ -5,24 +5,25 @@ import { injectReminders, wrap } from "../lib/system-reminder.ts";
 // Source fragments join with spaces to avoid reproducing source line wrapping at runtime.
 
 const CALIBRATION = [
-  "Follow Chat Style. Default to the TLDR: answer, key reason, necessary caveats. Use STE",
-  "principles for technical explanations. Assume engineering knowledge, not knowledge of code you",
-  "read: describe behavior in plain words; code names are optional pointers, never the explanation.",
-  "Use gathered context, not extra background research; investigate gaps that affect correctness.",
-  "Do not invent intent. No extra tutorial or recap; stop when complete.",
+  "Follow Chat Style. Default to the TLDR: answer, key reason, notices that change the conclusion,",
+  "each labeled action needed, decision needed, tradeoff, gap, or risk. Use STE principles for",
+  "technical explanations. Assume engineering knowledge, not knowledge of code you read: describe",
+  "behavior in plain words; code names are optional pointers, never the explanation. Use gathered",
+  "context, not extra background research; investigate gaps that affect correctness. Do not invent",
+  "intent. No extra tutorial or recap; stop when complete.",
 ].join(" ");
 
 // Word ceilings were ignored (45% of replies exceeded 120 words); a model cannot count while it
 // writes, but it can check a reply's shape.
 const ANTHROPIC_LENGTH = [
   "Verbosity is your dominant failure mode; length reads as padding, not thoroughness. The first",
-  "sentence answers; the rest is the key reason and caveats that change the conclusion. Mention",
-  "process (searches, checks run) only as evidence, in one clause. No closing recap. Write the",
-  "reply you would send if the user answered your draft with `TLDR`.",
+  "sentence answers; the rest is the key reason and notices that change the conclusion.",
+  "Mention process (searches, checks run) only as evidence, in one clause. No closing recap. Write",
+  "the reply you would send if the user answered your draft with `TLDR`.",
 ].join(" ");
 
 const DEFAULT_LENGTH = [
-  "Optimize for first-pass comprehension, not minimum length; keep the one example or caveat that",
+  "Optimize for first-pass comprehension, not minimum length; keep the one example or notice that",
   "prevents a wrong inference.",
 ].join(" ");
 
