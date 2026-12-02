@@ -113,7 +113,7 @@ map", not "`index.ts` imports the map and registers an agent transform".
 - Make each workstream one commit: it ends with the build and its checks passing, without the
   workstreams after it, and its estimated diff stays under about 500 changed lines outside generated
   files; split any that cannot. When a plan covers several tickets, keep each ticket's work in its
-  own workstreams (build agent: workstream checkpoint).
+  own workstreams (build agent: workstream commits).
 - Slices organize implementation, not agent calls or sessions. Leave auditor routing to the
   acceptance protocol and verification partitioning to the auditor.
 - State finite unions and transition matrices once at their owning contract. Consumer slices
