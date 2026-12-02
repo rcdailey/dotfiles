@@ -14,10 +14,26 @@ _COUNTED_SUMMARY = re.compile(r"(?::\s*\d+|\(\d+\))\s*$")
 # Outside-diff findings sit in a callout, one block per finding, each summary ending with its
 # location: "Major · Title · <code>path/file.sh:4-9</code>".
 _FINDING_LOCATION = re.compile(r"<code>[^<]+:\d+(?:-\d+)?</code>\s*$")
+# Findings grouped by severity under "Actionable comments" have a summary whose only text is the
+# count; the severity is the alt text of a badge image: '<img alt="Major" src="..."/> 1'.
+_BADGE_ALT = re.compile(r"<img\b[^>]*\balt=\"([^\"]+)\"", re.IGNORECASE)
+_TAG = re.compile(r"<[^>]*>")
+_BARE_COUNT = re.compile(r"\d+")
+# The walkthrough comment collapses its merge-risk assessment: "Merge Risk: Moderate · ...".
+_MERGE_RISK = re.compile(r"^Merge Risk:")
 
 
-def keeps_details(summary: str, in_kept: bool) -> bool:
-    """Keep findings and their groups; drop prompts, fix diffs, review info."""
-    if _FINDINGS_GROUP.search(summary) or _FINDING_LOCATION.search(summary):
-        return True
-    return in_kept and bool(_COUNTED_SUMMARY.search(summary))
+def render_details(summary: str, in_kept: bool) -> str | None:
+    """Keep findings, their groups, and the merge risk; drop prompts, fix diffs, review info."""
+    text = _TAG.sub("", summary).strip()
+    badge = _BADGE_ALT.search(summary)
+    if badge and _BARE_COUNT.fullmatch(text):
+        return f"{badge.group(1)}: {text}"
+    if (
+        _FINDINGS_GROUP.search(summary)
+        or _FINDING_LOCATION.search(summary)
+        or _MERGE_RISK.match(text)
+        or (in_kept and _COUNTED_SUMMARY.search(summary))
+    ):
+        return summary
+    return None
