@@ -27,9 +27,6 @@ permissions:
     resource: hunk-staging
     effect: deny
   - action: skill
-    resource: "grill*"
-    effect: deny
-  - action: skill
     resource: domain-modeling
     effect: deny
   # Pending review replies and deletions are this agent's job; global rules ask for them
