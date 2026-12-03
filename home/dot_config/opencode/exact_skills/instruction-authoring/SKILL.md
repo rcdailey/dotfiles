@@ -46,6 +46,9 @@ misses; put primary-only registration in the primary prompt.
 - Include examples only when they communicate a contract better than rules. Keep each minimal; when
   the agent must infer a pattern, vary two or three so it does not copy one example's specifics.
   Examples MUST obey the rules they teach, as must disposable checks.
+- Name an output form (label, fixed phrase, template, quoted sample output) only when its exact
+  words are the requirement; agents reproduce named forms where they do not fit. Otherwise state the
+  result the reader needs.
 
 ### Review
 
@@ -64,6 +67,9 @@ violations, and state that the review ran.
 - Remove duplicated, stale, generic, speculative, and inferable guidance, including rules inherited
   from AGENTS.md, skills, or agents.
 - Confirm each remaining rule has one authoritative home and prevents a concrete, current failure.
+- When a rule changes to fix recurring agent behavior, read the owning file's history for earlier
+  fixes of the same behavior. When they swing between two goals or each patches the last fix's side
+  effect, fix the conflict or missing aim behind them instead of adding another patch.
 - Test each new or changed rule against a different incident of the same class. Rewrite it if it
   would not apply, or if it still names details of the incident that prompted it.
 - Before removing a contract, confirm consumers can read it elsewhere within their permissions;

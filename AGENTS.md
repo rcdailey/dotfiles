@@ -15,7 +15,7 @@ outside `home/` are repo infrastructure, not managed by chezmoi.
   `scripts/*.sh` are repo maintenance scripts, not user commands.
 
 **Repo infrastructure (root):** linter, formatter, and pre-commit configs; custom pre-commit hooks
-in `hooks/`; dev tool versions (`mise.toml`); repo-local OpenCode config and commands in
+in `hooks/`; dev tool versions (`mise.toml`); repo-local OpenCode config, commands, and skills in
 `.opencode/`; under `docs/`, ADRs in `decisions/`, troubleshooting records in `incidents/`, and tool
 assessments to revisit in `evaluations/`. New incident and evaluation docs follow their folder's
 `TEMPLATE.md`.
