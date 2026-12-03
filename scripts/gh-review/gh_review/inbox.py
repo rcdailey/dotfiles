@@ -12,19 +12,22 @@ from gh_review._click import RepoCommand
 from gh_review._errors import GhError, die
 from gh_review._gh import gh_graphql, split_repo
 from gh_review._sanitize import is_bot, truncate_body
+from gh_review._stack import OPEN_PRS_FIELDS, format_stack, stack_below, stack_parents
 
 COMMENT_PREVIEW = 200
 
 _TICKET_RE = re.compile(r"[A-Z]{2,}-\d+")
 
-_INBOX_QUERY = textwrap.dedent("""\
+_INBOX_QUERY = (
+    textwrap.dedent("""\
     query($owner:String!, $repo:String!) {
       viewer { login }
       repository(owner:$owner, name:$repo) {
+        %s
         pullRequests(states:OPEN, first:50,
                      orderBy:{field:UPDATED_AT, direction:DESC}) {
           nodes {
-            number title isDraft updatedAt
+            number title isDraft updatedAt baseRefName
             author { login __typename }
             commits(last:30) {
               nodes { commit { abbreviatedOid committedDate messageHeadline } }
@@ -47,6 +50,8 @@ _INBOX_QUERY = textwrap.dedent("""\
         }
       }
     }""")
+    % OPEN_PRS_FIELDS
+)
 
 
 def _parse(ts: str) -> datetime:
@@ -128,7 +133,7 @@ def _new_comments(pr: dict, me: str, since: datetime) -> list[dict]:
     return out
 
 
-def _render(pr: dict, me: str) -> str | None:
+def _render(pr: dict, me: str, stack_below: list[int]) -> str | None:
     """Render one PR block, or None if it should not appear in the inbox."""
     if pr["isDraft"]:
         return None
@@ -139,6 +144,8 @@ def _render(pr: dict, me: str) -> str | None:
     num = pr["number"]
     ticket = _ticket(pr["title"])
     header = f"#{num}  {{label}}  {author}  {ticket}  {pr['title'].strip()}"
+    if stack_below:
+        header += "\n  " + format_stack(stack_below)
 
     last = _my_last_review(pr["reviews"]["nodes"], me)
     if last is None:
@@ -180,8 +187,13 @@ def cli(repo: str) -> None:
         die(str(exc))
 
     me = data["data"]["viewer"]["login"]
-    prs = data["data"]["repository"]["pullRequests"]["nodes"]
-    blocks = [b for b in (_render(pr, me) for pr in prs) if b]
+    repository = data["data"]["repository"]
+    parents = stack_parents(repository)
+    blocks = [
+        b
+        for pr in repository["pullRequests"]["nodes"]
+        if (b := _render(pr, me, stack_below(pr["number"], pr["baseRefName"], parents)))
+    ]
 
     if not blocks:
         click.echo(f"no open PRs awaiting your review in {repo}")

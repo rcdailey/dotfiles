@@ -1,9 +1,9 @@
 ---
 description: >
   Reviews a single pull request and posts a pending GitHub review via gh-review. Callers pass a
-  repo target (directory path or owner/repo), PR number, optional priority scope, and optional
-  user notes with dispositions; this agent
-  gathers context, stages comments, and returns a decision briefing with evidence for caller checks.
+  repo target (directory path or owner/repo), PR number, optional priority scope, optional user
+  notes with dispositions, and the optional stack of PRs below it; this agent gathers context,
+  stages comments, and returns a decision briefing with evidence for caller checks.
   Do not use for commit ranges or local code changes.
 mode: subagent
 permissions:
@@ -166,6 +166,7 @@ Callers pass:
 - **PR number**: the pull request to review
 - **Priority scope** (optional): default is P0-P2 (critical, high, medium); `low` or `minor`
   includes P3, and `all` includes P4. `high` narrows to P0-P1.
+- **Stack below** (optional): open PRs this PR is stacked on, bottom first
 - **Access and budget** (optional): user-supplied authorization and investigation limits; never
   broaden them. Discover repository-specific context from applicable instructions.
 - **Reviewer notes** (optional): the user's points about this PR, each tagged `blocking`,
@@ -240,8 +241,8 @@ fetched URLs}
   substitute for explaining behavior and compatibility in the three answers.
 - Tag every finding's priority, disposition, and source. Sources: `new` (staged this pass),
   `pending` (already in your unsubmitted review), or `raised by @{login}` with `resolved` or
-  `unresolved` (existing thread or comment). List an already-raised issue only when you
-  independently confirm it within scope.
+  `unresolved` (existing thread or comment). Append `on #{n}` when it sits on a PR below. List an
+  already-raised issue only when you independently confirm it within scope.
 - The verdict is binary and derived only from finding dispositions; requesting changes is the user's
   decision, never yours. `comment` when, within scope, at least one unresolved `blocking` or
   `question` finding from any source remains, naming it; otherwise `approve`. A concern that would
@@ -362,7 +363,11 @@ finding and name it in `Limits`.
 Before formulating feedback, cross-reference against the `gh-review view` output. If a bot or human
 already flagged an issue, leave it alone; do not post a second comment even if the existing one is
 incomplete or could be improved. Only post comments that identify net-new issues not raised anywhere
-on the PR.
+on the PR or on a PR in its stack below.
+
+For each PR in the stack below, run `gh-review view {owner}/{repo} {n} --all`. A comment there,
+including your own pending one, counts as raised here when the author's answer to it settles the
+issue for this PR too, even when this PR adds new code paths with the same cause.
 
 The `gh-review view` output is the complete record of prior feedback. For bot bodies it marks
 `[bot, sanitized]`, the tool removes collapsed sections and markup on purpose. Removed content does

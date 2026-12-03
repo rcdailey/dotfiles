@@ -68,6 +68,9 @@ Each block is labelled with its trigger and the deltas since your last review:
   threads, or a PR-level comment since your last review; author and comment previews are listed.
 - **SKIP** — nothing changed since your last review.
 
+A block's `stacked on: #a > #b` line lists the open PRs below it in its stack, bottom first,
+including PRs the inbox omits.
+
 The block content is sufficient to decide without further tool calls. Select NEW and RE-REVIEW PRs,
 plus any REPLY PR whose comments warrant another pass (a direct question or pushback, not
 acknowledgement). Disregard the rest; do not spawn a reviewer for a delta not worth a review pass.
@@ -86,6 +89,9 @@ Rename the session before spawning subagents:
   `author.is_bot` is true, STOP: bot-authored PRs are not reviewed.
 - Fan-out: `Review: {repo} ({n} PRs)`
 
+In PR-number and PR URL modes, get the PR's `stacked on` line from
+`gh-review stack {owner}/{repo} {number}`.
+
 Spawn one `reviewer` subagent per selected PR. Pass:
 
 - The repo target: the recorded directory path when one exists (current directory in the no-argument
@@ -93,14 +99,21 @@ Spawn one `reviewer` subagent per selected PR. Pass:
 - The PR number
 - The priority scope from `$ARGUMENTS` (if any)
 - The confirmed reviewer notes for that PR (if any), each with its disposition
+- Its stack below, from its `stacked on` line (if any), including PRs not selected
 - Any user-supplied access authorization or work budget, without broadening it. The reviewer
   discovers repository-specific context and tools from applicable local instructions.
 
 Keep each returned `sessionID` paired with its PR number for the rest of the session.
 
-Launch all reviewers in one batch and present only after every reviewer has reported. The reviewer
-owns repository- and session-isolated worktrees or uses its remote-only fallback; never assign a
-shared temporary path in the caller.
+Review in rounds so a stacked PR's reviewer sees every finding staged on the PRs below it. A
+selected PR's round is the number of selected PRs in its stack below, plus one; unselected PRs do
+not add a round. For example, selected #1, #3, #4, #5, #6 with stacks 1 > 2 > 3 and 4 > 5 (#2
+skipped) give round 1: #1, #4, #6; round 2: #3, #5.
+
+Launch each round's reviewers in one batch. When all of them have reported, run Aggregate Output for
+that round and launch the next round in the same turn, so the user can act on one round while the
+next runs. The reviewer owns repository- and session-isolated worktrees or uses its remote-only
+fallback; never assign a shared temporary path in the caller.
 
 For one selected PR, use the same evidence check and briefing presentation below.
 
@@ -131,8 +144,8 @@ what breaks or why it is safe, in product terms.}
 {2-4 sentences: what the PR is for, who is affected, behavior before and after, and whether it meets
 the ticket's goal. This is the reader's only context; do not assume they know the PR.}
 
-- **P{n}, {blocking | optional | question}, {new | pending | by @login}:** {trigger and what the
-  user sees}. Fix: {behavior change}.
+- **P{n}, {blocking | optional | question}, {new | pending | by @login} {on #N}:** {trigger and
+  what the user sees}. Fix: {behavior change}.
 
 Sources: {kinds of evidence used, comma-separated}.
 Pending: {n} comments | none. Not staged: {one clause each} | none.
@@ -144,8 +157,8 @@ Limit: {what stayed unverified and whether it changes the verdict; omit when not
   words. Never relay or suggest "request changes"; that call is the user's.
 - One bullet per finding, 1-2 sentences, priority and disposition preserved one to one. Preserve the
   source: `new` and `pending` are yours; `by @login` names who already raised it, appending
-  `(resolved)` when the thread is resolved. Do not add findings, harden or soften verdicts or
-  dispositions, or imply a review was submitted.
+  `(resolved)` when the thread is resolved; `on #N` names the PR below in the stack that holds it.
+  Do not add findings, harden or soften verdicts or dispositions, or imply a review was submitted.
 - A limit on paths the PR or its rollout activates is material; always show it.
 - Optional findings are findings; an approve with optional comments still lists them. Never move a
   posted finding or `Review body` finding into `Not staged`.
@@ -164,8 +177,8 @@ Limit: {what stayed unverified and whether it changes the verdict; omit when not
 - Resume the reviewer when its briefing lacks the material you need (unexplained verdict, missing
   finding resolution), not to correct its wording.
 
-Close with any inbox PRs you did not review (SKIP entries, and any REPLY entry you judged not worth
-a pass) and why.
+Close a round with the PRs the next round reviews. Close the last round with any inbox PRs you did
+not review (SKIP entries, and any REPLY entry you judged not worth a pass) and why.
 
 ## After the Reports
 
