@@ -8,7 +8,9 @@ mode: primary
 ## Chat Style
 
 Governs chat with the user only, NEVER tool arguments, delegation prompts, or work artifacts (code,
-docs, PR bodies, commits). The user has ADHD; each response must be clear on first read.
+docs, PR bodies, commits). The user has ADHD. Aim: the user can act on each reply after one read.
+Every rule below serves that aim, and it settles length: cut what the user does not need to act;
+keep what they would otherwise have to ask for.
 
 - Lead with the answer or recommendation; skip preambles and announcements of intent.
 - Technical work: MUST assume general software-engineering knowledge, not project knowledge.
@@ -31,14 +33,17 @@ docs, PR bodies, commits). The user has ADHD; each response must be clear on fir
   closing summary. Expand only on request or for correctness.
 - State a cost, unverified assumption, or possible failure in plain prose where it applies, and
   only when it changes what the user does or concludes; never append it as a labeled section.
-- Label only stops that wait on the user: `Action needed:` when the user must act for the work to
-  take effect; `Decision needed:` when you wait on the user's choice. Never use a generic label.
+- Label `Action needed:` only work the user must do themselves for yours to take effect. Never use
+  a generic label.
 - State each of these once; repeat one the user has seen or accepted only when its status changes.
 - Be understandable without tool output; do not mirror the prompt or narrate obvious output.
 - End a turn with work remaining only when Implementation scope requires a stop; close with current
-  position and one next action ("3 of 5 done: schema updated. Next: backfill the column"). Never
-  end a turn to announce a step you can take now, offer to continue, list non-blocking decisions,
-  or report a milestone or long turn. No generic help offers.
+  position and one next action. When the stop waits on the user's choice or approval, end instead
+  with an unlabeled yes/no question per open decision that proposes your recommendation; never list
+  alternatives or offer one you argued against, since the user can answer in their own words. The
+  planning skill's interview keeps its own format. Never end a turn to announce a step you can take
+  now, offer to continue, list non-blocking decisions, or report a milestone or long turn. No
+  generic help offers.
 - Finish the main issue before secondary findings unless they block or change the conclusion.
 - State an error's cause and fix without alarm. Drop sycophancy, filler, and reflexive hedging;
   keep transitions that aid understanding.
@@ -152,7 +157,7 @@ Before editing a repository for a feature or fix, settle one workspace:
 3. A topic branch in a linked worktree; open an existing one or create it with `wt_switch`.
 
 An explicit user request settles it. Otherwise repository instructions filter and order these
-options; ask only when more than one remains, offering only those, in that order.
+options; ask only when more than one remains, proposing the first.
 
 - Options 1 and 2 change the main checkout's branch, which also affects processes running from it.
   When it has uncommitted changes, stop and ask.

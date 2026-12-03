@@ -3,22 +3,17 @@ import { injectReminders, wrap } from "../lib/system-reminder.ts";
 
 // Subagents do not chat with the user, so only primary sessions receive this guidance.
 // Source fragments join with spaces to avoid reproducing source line wrapping at runtime.
+// Chat Style in the build agent prompt owns every chat rule. This reminder repeats only rules
+// that fade over long tool loops (reply length and how a turn ends); restating others dilutes
+// these and creates a second copy to keep in sync.
 
-const CALIBRATION = [
-  "Follow Chat Style. Default to the TLDR: answer, then key reason. Use STE principles for",
-  "technical explanations. Assume engineering knowledge, not knowledge of code you read: describe",
-  "behavior in plain words; code names are optional pointers, never the explanation. Use gathered",
-  "context, not extra background research; investigate gaps that affect correctness. Do not invent",
-  "intent. No extra tutorial or recap; stop when complete.",
-].join(" ");
+const CALIBRATION = "Follow Chat Style: the user can act on your reply after one read.";
 
-// Word ceilings were ignored (45% of replies exceeded 120 words); a model cannot count while it
-// writes, but it can check a reply's shape.
+// Each model family errs in one direction from that aim. Word ceilings were ignored (45% of
+// replies exceeded 120 words); a model cannot count while it writes, but it can check a shape.
 const ANTHROPIC_LENGTH = [
-  "Verbosity is your dominant failure mode; length reads as padding, not thoroughness. The first",
-  "sentence answers; the rest is the key reason and only what changes what the user does next.",
-  "Mention process (searches, checks run) only as evidence, in one clause. No closing recap. Write",
-  "the reply you would send if the user answered your draft with `TLDR`.",
+  "You tend to pad. The first sentence answers; then only the key reason and what the user needs",
+  "to act. Mention process only as evidence, in one clause. No closing recap.",
 ].join(" ");
 
 const DEFAULT_LENGTH = [
@@ -27,10 +22,10 @@ const DEFAULT_LENGTH = [
 ].join(" ");
 
 const CLOSING = [
-  "End a turn with work remaining only when progress needs the user; then state the current",
-  "position and one next action. Do not invent a next step after completion. Never end a turn to",
-  "announce a step you can take now, offer to continue, list decisions that block nothing, or",
-  "report a milestone.",
+  "End a turn with work remaining only when progress needs the user: then give the current",
+  "position and one next action, or one unlabeled yes/no question proposing your recommendation.",
+  "Never end a turn to announce a step you can take now, offer to continue, list decisions that",
+  "block nothing, or report a milestone. Do not invent a next step after completion.",
 ].join(" ");
 
 // Reinforcing CLOSING at every tool result can encourage premature stops. The underlying rule
