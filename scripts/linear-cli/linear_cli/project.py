@@ -10,17 +10,9 @@ import click
 
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError
-from linear_cli._graphql import mutate, nested_nodes, paginate
+from linear_cli._graphql import MAX_PAGE, PAGE_INFO, mutate, nested_nodes, paginate
 from linear_cli._models import Issue, Project, ProjectUpdate
-from linear_cli._queries import (
-    PROJECT_CREATE_MUTATION,
-    PROJECT_FIELDS,
-    PROJECT_ISSUES_QUERY,
-    PROJECT_MILESTONE_FIELDS,
-    PROJECT_UPDATE_MUTATION,
-    PROJECTS_QUERY,
-    TEAM_STATE_FIELDS,
-)
+from linear_cli._queries import PROJECT_UPDATE_FIELDS
 from linear_cli._render import (
     documents_text,
     echo_project_update,
@@ -32,8 +24,54 @@ from linear_cli._render import (
 )
 from linear_cli._resolve import Batch, is_none, is_uuid, team_filter, user_filter
 
-_PROJECT_PAGE = "pageInfo { hasNextPage endCursor } nodes { id name state startDate targetDate }"
-_ISSUE_PAGE = 250
+_PROJECT_PAGE = f"{PAGE_INFO} nodes {{ name state startDate targetDate }}"
+_PROJECTS_QUERY = f"""
+query Projects($filter: ProjectFilter, $first: Int, $after: String) {{
+  projects(filter: $filter, first: $first, after: $after) {{ {_PROJECT_PAGE} }}
+}}
+"""
+_CREATE_MUTATION = """
+mutation ProjectCreate($input: ProjectCreateInput!) {
+  projectCreate(input: $input) { success project { name url } }
+}
+"""
+_UPDATE_MUTATION = """
+mutation ProjectUpdate($id: String!, $input: ProjectUpdateInput!) {
+  projectUpdate(id: $id, input: $input) { success project { name } }
+}
+"""
+# Every issue is fetched so milestone counts are exact; the view prints only a sorted slice.
+_ISSUE_CONNECTION = f"""
+    {PAGE_INFO}
+    nodes {{
+      identifier title sortOrder estimate createdAt startedAt completedAt updatedAt
+      state {{ name type }} assignee {{ name }} projectMilestone {{ id }} documents {{ nodes {{ id }} }}
+    }}
+"""
+_MILESTONE_FIELDS = "id name targetDate status progress"
+_TEAM_STATE_FIELDS = "name type position"
+# Selection for `project view`, embedded in a by-name or by-UUID projects lookup. Teams,
+# milestones, and team states select pageInfo so the view can fetch any pages after the first.
+# Linear's complexity score multiplies nested page sizes, so the first page of teams stays
+# small: the default 50 teams times 50 states pushed the query past Linear's limit.
+_VIEW_FIELDS = f"""
+    id name url description content state startDate targetDate
+    externalLinks {{ nodes {{ label url }} }}
+    members {{ nodes {{ name }} }}
+    teams(first: 5) {{
+      {PAGE_INFO}
+      nodes {{ id key name states {{ {PAGE_INFO} nodes {{ {_TEAM_STATE_FIELDS} }} }} }}
+    }}
+    issues(first: {MAX_PAGE}) {{ {_ISSUE_CONNECTION} }}
+    projectMilestones {{ {PAGE_INFO} nodes {{ {_MILESTONE_FIELDS} }} }}
+    projectUpdates(first: 3, orderBy: createdAt) {{ nodes {{ {PROJECT_UPDATE_FIELDS} }} }}
+"""
+# Continues the project's issue pages after the first page embedded in _VIEW_FIELDS.
+_ISSUES_QUERY = f"""
+query ProjectIssues($id: String!, $first: Int, $after: String) {{
+  project(id: $id) {{ issues(first: $first, after: $after) {{ {_ISSUE_CONNECTION} }} }}
+}}
+"""
 # Open issues shown per milestone; the rest, including closed issues, sit behind a printed
 # drill-down command so the overview stays small without hiding that anything was cut.
 _GROUP_LIMIT = 20
@@ -131,7 +169,7 @@ def list_projects(team_key: str | None, lead: str | None) -> None:
         get_team()
         first_page = batch.data.get(alias) or {}
 
-    nodes = paginate(PROJECTS_QUERY, variables, ["projects"], first_page=first_page)
+    nodes = paginate(_PROJECTS_QUERY, variables, ["projects"], first_page=first_page)
     if not nodes:
         click.echo("no projects found")
         return
@@ -152,14 +190,14 @@ def list_projects(team_key: str | None, lead: str | None) -> None:
 def view_project(id_or_name: str, full: bool, show_all: bool) -> None:
     """View project detail by ID or name."""
     batch = Batch()
-    get_project = batch.project_node(id_or_name, PROJECT_FIELDS)
+    get_project = batch.project_node(id_or_name, _VIEW_FIELDS)
     batch.run()
     node = get_project()
     proj = _with_all_pages(Project.from_graphql(node), node)
     _echo_project_details(proj)
     issue_nodes = paginate(
-        PROJECT_ISSUES_QUERY,
-        {"id": proj.id, "first": _ISSUE_PAGE},
+        _ISSUES_QUERY,
+        {"id": proj.id, "first": MAX_PAGE},
         ["project", "issues"],
         first_page=proj.issues_page,
     )
@@ -176,10 +214,10 @@ def _with_all_pages(proj: Project, node: dict) -> Project:
 
     Teams past the first page arrive without states, so their states are fetched per team.
     """
-    proj.milestones = nested_nodes(node, "project.projectMilestones", PROJECT_MILESTONE_FIELDS)
+    proj.milestones = nested_nodes(node, "project.projectMilestones", _MILESTONE_FIELDS)
     proj.teams = nested_nodes(node, "project.teams", "id key name")
     for team in proj.teams:
-        team["states"] = {"nodes": nested_nodes(team, "team.states", TEAM_STATE_FIELDS)}
+        team["states"] = {"nodes": nested_nodes(team, "team.states", _TEAM_STATE_FIELDS)}
     return proj
 
 
@@ -239,7 +277,7 @@ def create_project(
         input_data["targetDate"] = target_date
 
     result = mutate(
-        PROJECT_CREATE_MUTATION, {"input": input_data}, "projectCreate", "project creation failed"
+        _CREATE_MUTATION, {"input": input_data}, "projectCreate", "project creation failed"
     )
     project = result.get("project") or {}
     click.echo(f"created project: {project.get('name', name)}")
@@ -296,7 +334,7 @@ def update_project(id_or_name: str, **options: Any) -> None:
     if get_lead:
         input_data["leadId"] = get_lead()
     result = mutate(
-        PROJECT_UPDATE_MUTATION,
+        _UPDATE_MUTATION,
         {"id": project_id, "input": input_data},
         "projectUpdate",
         "project update failed",

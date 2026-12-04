@@ -4,17 +4,36 @@ from __future__ import annotations
 
 import click
 
-from linear_cli._graphql import paginate
+from linear_cli._graphql import PAGE_INFO, paginate
 from linear_cli._models import priority_label
-from linear_cli._queries import ISSUE_HISTORY_QUERY
 from linear_cli._render import estimate_text
+
+_HISTORY_FIELDS = """
+        createdAt actor { name } botActor { name }
+        fromState { name } toState { name } fromAssignee { name } toAssignee { name }
+        fromPriority toPriority fromEstimate toEstimate fromTitle toTitle
+        addedLabels { name } removedLabels { name }
+        fromProject { name } toProject { name }
+        fromProjectMilestone { name } toProjectMilestone { name }
+        fromCycle { number } toCycle { number } fromParent { identifier } toParent { identifier }
+        fromTeam { key } toTeam { key } fromDueDate toDueDate
+        updatedDescription attachment { title url } relationChanges { identifier type }
+        archived trashed
+"""
+_HISTORY_QUERY = f"""
+query IssueHistory($id: String!, $first: Int, $after: String) {{
+  issue(id: $id) {{
+    history(first: $first, after: $after) {{ {PAGE_INFO} nodes {{ {_HISTORY_FIELDS} }} }}
+  }}
+}}
+"""
 
 
 @click.command("history")
 @click.argument("issue_id")
 def history(issue_id: str) -> None:
     """Show who changed what on an issue, oldest first."""
-    nodes = paginate(ISSUE_HISTORY_QUERY, {"id": issue_id, "first": 100}, ["issue", "history"])
+    nodes = paginate(_HISTORY_QUERY, {"id": issue_id, "first": 100}, ["issue", "history"])
     if not nodes:
         click.echo("no history")
         return

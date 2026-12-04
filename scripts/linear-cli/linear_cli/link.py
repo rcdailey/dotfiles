@@ -7,10 +7,17 @@ import click
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError
 from linear_cli._graphql import execute, mutate
-from linear_cli._queries import (
-    ATTACHMENT_CREATE_MUTATION,
-    ATTACHMENT_DELETE_MUTATION,
-    ATTACHMENTS_QUERY,
+
+_LINKS_QUERY = (
+    "query Attachments($id: String!) { issue(id: $id) { attachments { nodes { title url } } } }"
+)
+_CREATE_MUTATION = """
+mutation AttachmentCreate($input: AttachmentCreateInput!) {
+  attachmentCreate(input: $input) { success attachment { title url } }
+}
+"""
+_DELETE_MUTATION = (
+    "mutation AttachmentDelete($id: String!) { attachmentDelete(id: $id) { success } }"
 )
 
 
@@ -23,7 +30,7 @@ def cli() -> None:
 @click.argument("issue_id")
 def list_links(issue_id: str) -> None:
     """List URL links on an issue."""
-    issue = execute(ATTACHMENTS_QUERY, {"id": issue_id}).get("issue")
+    issue = execute(_LINKS_QUERY, {"id": issue_id}).get("issue")
     if not issue:
         raise LinearError(f"issue '{issue_id}' not found")
 
@@ -47,7 +54,7 @@ def add_link(issue_id: str, url: str, title: str | None) -> None:
         input_data["title"] = title
 
     result = mutate(
-        ATTACHMENT_CREATE_MUTATION,
+        _CREATE_MUTATION,
         {"input": input_data},
         "attachmentCreate",
         "link creation failed",
@@ -61,5 +68,5 @@ def add_link(issue_id: str, url: str, title: str | None) -> None:
 @click.argument("link_id")
 def remove_link(link_id: str) -> None:
     """Remove a link by its ID."""
-    mutate(ATTACHMENT_DELETE_MUTATION, {"id": link_id}, "attachmentDelete", "link removal failed")
+    mutate(_DELETE_MUTATION, {"id": link_id}, "attachmentDelete", "link removal failed")
     click.echo(f"link removed: {link_id}")

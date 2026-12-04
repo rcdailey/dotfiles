@@ -11,11 +11,20 @@ import click
 from linear_cli._errors import LinearError
 from linear_cli._graphql import MAX_PAGE, paginate
 from linear_cli._models import Issue
-from linear_cli._queries import ISSUE_CONNECTION, ISSUE_SEARCH_QUERY, ISSUES_QUERY, MANUAL_ORDER
+from linear_cli._queries import ISSUE_CONNECTION, ISSUES_QUERY
 from linear_cli._render import echo_issue_summary
 from linear_cli._resolve import Batch, is_none, project_filter, team_filter, user_filter
 from linear_cli.issue._options import USER_HELP, estimate_value
 
+_SEARCH_QUERY = f"""
+query SearchIssues($term: String!, $filter: IssueFilter, $first: Int, $after: String) {{
+  searchIssues(term: $term, first: $first, after: $after, filter: $filter) {{
+    {ISSUE_CONNECTION}
+  }}
+}}
+"""
+# Linear's manual order: ascending Issue.sortOrder, the work order `issue order` sets.
+_MANUAL_ORDER = [{"manual": {"order": "Ascending"}}]
 _STATE_TYPES = ["triage", "backlog", "unstarted", "started", "completed", "canceled"]
 _TIME_HELP = "ISO date/datetime or duration (e.g. 2026-09-20, -P1D = 1 day ago)."
 
@@ -114,11 +123,11 @@ def _show_issues(opts: _IssueQuery, term: str | None) -> None:
     }
     if term is None:
         query, path = ISSUES_QUERY, "issues"
-        variables["sort"] = MANUAL_ORDER
-        field_vars["sort"] = ("[IssueSortInput!]", MANUAL_ORDER)
+        variables["sort"] = _MANUAL_ORDER
+        field_vars["sort"] = ("[IssueSortInput!]", _MANUAL_ORDER)
         field = f"issues(filter: $filter, sort: $sort, first: $first) {{ {ISSUE_CONNECTION} }}"
     else:
-        query, path = ISSUE_SEARCH_QUERY, "searchIssues"
+        query, path = _SEARCH_QUERY, "searchIssues"
         variables["term"] = term
         field_vars["term"] = ("String!", term)
         field = (

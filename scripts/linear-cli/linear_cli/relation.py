@@ -7,11 +7,23 @@ import click
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError
 from linear_cli._graphql import execute, mutate
-from linear_cli._queries import (
-    ISSUE_RELATION_CREATE_MUTATION,
-    ISSUE_RELATION_DELETE_MUTATION,
-    ISSUE_RELATIONS_QUERY,
-)
+
+_RELATIONS_QUERY = """
+query IssueRelations($id: String!) {
+  issue(id: $id) {
+    relations { nodes { id type relatedIssue { id identifier title } } }
+    inverseRelations { nodes { type issue { identifier title } } }
+  }
+}
+"""
+_CREATE_MUTATION = """
+mutation IssueRelationCreate($input: IssueRelationCreateInput!) {
+  issueRelationCreate(input: $input) { success issueRelation { id } }
+}
+"""
+_DELETE_MUTATION = """
+mutation IssueRelationDelete($id: String!) { issueRelationDelete(id: $id) { success } }
+"""
 
 RELATION_TYPES = ["blocks", "blocked-by", "related", "duplicate", "similar"]
 
@@ -51,7 +63,7 @@ def cli() -> None:
 @click.argument("issue_id")
 def list_relations(issue_id: str) -> None:
     """List relations on an issue."""
-    issue = execute(ISSUE_RELATIONS_QUERY, {"id": issue_id}).get("issue")
+    issue = execute(_RELATIONS_QUERY, {"id": issue_id}).get("issue")
     if not issue:
         raise LinearError(f"issue '{issue_id}' not found")
 
@@ -79,7 +91,7 @@ def list_relations(issue_id: str) -> None:
 def add_relation(issue_id: str, type: str, related_id: str) -> None:
     """Add a relation between two issues."""
     result = mutate(
-        ISSUE_RELATION_CREATE_MUTATION,
+        _CREATE_MUTATION,
         {"input": relation_input(issue_id, type, related_id)},
         "issueRelationCreate",
         "relation creation failed",
@@ -94,7 +106,7 @@ def add_relation(issue_id: str, type: str, related_id: str) -> None:
 def remove_relation(issue_id: str, type: str, related_id: str) -> None:
     """Remove a relation between two issues."""
     source_id, api_type, target_id = _resolve(issue_id, type, related_id)
-    issue = execute(ISSUE_RELATIONS_QUERY, {"id": source_id}).get("issue")
+    issue = execute(_RELATIONS_QUERY, {"id": source_id}).get("issue")
     if not issue:
         raise LinearError(f"issue '{source_id}' not found")
 
@@ -111,7 +123,7 @@ def remove_relation(issue_id: str, type: str, related_id: str) -> None:
         raise LinearError(f"relation '{type} {related_id}' not found on issue '{issue_id}'")
 
     mutate(
-        ISSUE_RELATION_DELETE_MUTATION,
+        _DELETE_MUTATION,
         {"id": relation_id},
         "issueRelationDelete",
         "relation removal failed",

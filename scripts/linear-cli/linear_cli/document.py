@@ -12,18 +12,37 @@ from linear_cli._edit_file import check_edit_file, read_edit_file, read_markdown
 from linear_cli._errors import LinearError
 from linear_cli._graphql import MAX_PAGE, PAGE_INFO, execute, mutate, paginate_limited
 from linear_cli._models import Document
-from linear_cli._queries import (
-    DOCUMENT_CREATE_MUTATION,
-    DOCUMENT_DELETE_MUTATION,
-    DOCUMENT_LIST_FIELDS,
-    DOCUMENT_QUERY,
-    DOCUMENT_UPDATE_MUTATION,
-    DOCUMENTS_QUERY,
-)
 from linear_cli._render import echo_more
 from linear_cli._resolve import Batch, project_filter
 
 _FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
+_LIST_FIELDS = "id title project { name } issue { identifier }"
+_LIST_QUERY = f"""
+query Documents($filter: DocumentFilter, $first: Int, $after: String) {{
+  documents(filter: $filter, first: $first, after: $after) {{
+    {PAGE_INFO} nodes {{ {_LIST_FIELDS} }}
+  }}
+}}
+"""
+_VIEW_QUERY = """
+query Document($id: String!) {
+  document(id: $id) {
+    id title content url updatedAt trashed
+    project { name } issue { identifier title } creator { name }
+  }
+}
+"""
+_CREATE_MUTATION = """
+mutation DocumentCreate($input: DocumentCreateInput!) {
+  documentCreate(input: $input) { success document { id title url } }
+}
+"""
+_UPDATE_MUTATION = """
+mutation DocumentUpdate($id: String!, $input: DocumentUpdateInput!) {
+  documentUpdate(id: $id, input: $input) { success document { id title } }
+}
+"""
+_DELETE_MUTATION = "mutation DocumentDelete($id: String!) { documentDelete(id: $id) { success } }"
 
 
 @click.group(cls=HelpfulGroup)
@@ -44,14 +63,14 @@ def list_documents(project_ref: str | None, limit: int) -> None:
     # empty list.
     get_project = batch.project_id(project_ref) if project_ref else None
     alias = batch.add(
-        f"documents(first: $first, filter: $filter) {{ {PAGE_INFO} nodes {{ {DOCUMENT_LIST_FIELDS} }} }}",
+        f"documents(first: $first, filter: $filter) {{ {PAGE_INFO} nodes {{ {_LIST_FIELDS} }} }}",
         {"filter": ("DocumentFilter", doc_filter), "first": ("Int", min(limit + 1, MAX_PAGE))},
     )
     batch.run()
     if get_project:
         get_project()
     nodes, more = paginate_limited(
-        DOCUMENTS_QUERY,
+        _LIST_QUERY,
         {"filter": doc_filter, "first": MAX_PAGE},
         ["documents"],
         limit,
@@ -81,7 +100,7 @@ def _version(doc: Document) -> str:
 
 def _fetch_document(doc_id: str) -> Document:
     """Fetch one document; fails when the request fails or the document does not exist."""
-    node = execute(DOCUMENT_QUERY, {"id": doc_id}).get("document")
+    node = execute(_VIEW_QUERY, {"id": doc_id}).get("document")
     if not node:
         raise LinearError(f"document '{doc_id}' not found")
     return Document.from_graphql(node)
@@ -135,7 +154,7 @@ def create_document(issue_ref: str, source_path: Path) -> None:
     batch.run()
     input_data = {"issueId": get_issue()["id"], "title": title, "content": content}
     result = mutate(
-        DOCUMENT_CREATE_MUTATION,
+        _CREATE_MUTATION,
         {"input": input_data},
         "documentCreate",
         "document creation failed",
@@ -162,7 +181,7 @@ def update_document(doc_id: str, edit_path: Path) -> None:
         raise LinearError(f"document '{doc_id}' is deleted (in trash); not updated")
     check_edit_file(edit, current.id, _version(current), f"document view {current.id}")
     result = mutate(
-        DOCUMENT_UPDATE_MUTATION,
+        _UPDATE_MUTATION,
         {"id": current.id, "input": {"title": edit.title, "content": edit.body}},
         "documentUpdate",
         "document update failed",
@@ -176,5 +195,5 @@ def update_document(doc_id: str, edit_path: Path) -> None:
 @click.argument("doc_id")
 def delete_document(doc_id: str) -> None:
     """Delete a document by ID."""
-    mutate(DOCUMENT_DELETE_MUTATION, {"id": doc_id}, "documentDelete", "document deletion failed")
+    mutate(_DELETE_MUTATION, {"id": doc_id}, "documentDelete", "document deletion failed")
     click.echo(f"document deleted: {doc_id}")

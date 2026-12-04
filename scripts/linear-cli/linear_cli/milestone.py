@@ -8,20 +8,26 @@ import click
 
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError
-from linear_cli._graphql import PAGE_INFO, mutate, nested_nodes, paginate
+from linear_cli._graphql import MAX_PAGE, PAGE_INFO, mutate, nested_nodes, paginate
 from linear_cli._models import Issue, Milestone
-from linear_cli._queries import (
-    ISSUE_CONNECTION,
-    ISSUES_QUERY,
-    MILESTONE_CREATE_MUTATION,
-    MILESTONE_DELETE_MUTATION,
-    MILESTONE_FIELDS,
-    MILESTONE_UPDATE_MUTATION,
-)
+from linear_cli._queries import ISSUE_CONNECTION, ISSUES_QUERY
 from linear_cli._render import echo_issue_summary, is_open, percentage_text, sort_issues
 from linear_cli._resolve import Batch, is_none, project_filter, resolve_project_id
 
-_ISSUE_PAGE = 250
+_MILESTONE_FIELDS = "id name description targetDate status progress"
+_CREATE_MUTATION = """
+mutation ProjectMilestoneCreate($input: ProjectMilestoneCreateInput!) {
+  projectMilestoneCreate(input: $input) { success projectMilestone { name } }
+}
+"""
+_UPDATE_MUTATION = """
+mutation ProjectMilestoneUpdate($id: String!, $input: ProjectMilestoneUpdateInput!) {
+  projectMilestoneUpdate(id: $id, input: $input) { success projectMilestone { name } }
+}
+"""
+_DELETE_MUTATION = """
+mutation ProjectMilestoneDelete($id: String!) { projectMilestoneDelete(id: $id) { success } }
+"""
 
 
 @click.group(cls=HelpfulGroup)
@@ -35,10 +41,10 @@ def list_milestones(project: str) -> None:
     """List milestones for a project."""
     batch = Batch()
     get_project = batch.project_node(
-        project, f"id projectMilestones {{ {PAGE_INFO} nodes {{ {MILESTONE_FIELDS} }} }}"
+        project, f"id projectMilestones {{ {PAGE_INFO} nodes {{ {_MILESTONE_FIELDS} }} }}"
     )
     batch.run()
-    nodes = nested_nodes(get_project(), "project.projectMilestones", MILESTONE_FIELDS)
+    nodes = nested_nodes(get_project(), "project.projectMilestones", _MILESTONE_FIELDS)
     if not nodes:
         click.echo("no milestones found")
         return
@@ -60,7 +66,7 @@ def view_milestone(milestone_name: str, project: str, limit: int, show_all: bool
     ms_node = _lookup_milestone(
         milestone_name,
         project,
-        f"{MILESTONE_FIELDS} issues(first: {_ISSUE_PAGE}) {{ {ISSUE_CONNECTION} }}",
+        f"{_MILESTONE_FIELDS} issues(first: {MAX_PAGE}) {{ {ISSUE_CONNECTION} }}",
     )
     m = Milestone.from_graphql(ms_node)
     pct = percentage_text(m.progress)
@@ -73,7 +79,7 @@ def view_milestone(milestone_name: str, project: str, limit: int, show_all: bool
         click.echo(m.description)
 
     issue_filt = {"projectMilestone": {"id": {"eq": ms_node["id"]}}}
-    variables: dict = {"filter": issue_filt, "first": _ISSUE_PAGE}
+    variables: dict = {"filter": issue_filt, "first": MAX_PAGE}
     issue_nodes = paginate(
         ISSUES_QUERY, variables, ["issues"], first_page=ms_node.get("issues") or {}
     )
@@ -113,7 +119,7 @@ def create_milestone(
         inp["targetDate"] = target_date
 
     result = mutate(
-        MILESTONE_CREATE_MUTATION,
+        _CREATE_MUTATION,
         {"input": inp},
         "projectMilestoneCreate",
         "milestone creation failed",
@@ -158,7 +164,7 @@ def update_milestone(
 
     milestone_id = _lookup_milestone(milestone_name, project)["id"]
     result = mutate(
-        MILESTONE_UPDATE_MUTATION,
+        _UPDATE_MUTATION,
         {"id": milestone_id, "input": inp},
         "projectMilestoneUpdate",
         "milestone update failed",
@@ -178,7 +184,7 @@ def delete_milestone(milestone_name: str, project: str, force: bool) -> None:
     node = _lookup_milestone(
         milestone_name,
         project,
-        f"id issues(first: {_ISSUE_PAGE}) {{ pageInfo {{ hasNextPage }} "
+        f"id issues(first: {MAX_PAGE}) {{ pageInfo {{ hasNextPage }} "
         "nodes { identifier state { name } } }",
     )
     issues = node.get("issues") or {}
@@ -193,7 +199,7 @@ def delete_milestone(milestone_name: str, project: str, force: bool) -> None:
             "move them first or pass --force"
         )
     mutate(
-        MILESTONE_DELETE_MUTATION,
+        _DELETE_MUTATION,
         {"id": node["id"]},
         "projectMilestoneDelete",
         "milestone deletion failed",

@@ -6,10 +6,40 @@ import click
 
 from linear_cli._edit_file import write_edit_file
 from linear_cli._errors import LinearError
-from linear_cli._graphql import execute, nested_nodes, paginate
+from linear_cli._graphql import PAGE_INFO, execute, nested_nodes, paginate
 from linear_cli._models import Comment, Issue, priority_label
-from linear_cli._queries import COMMENTS_QUERY, ISSUE_CHILD_FIELDS, ISSUE_QUERY
+from linear_cli._queries import COMMENT_FIELDS, COMMENTS_QUERY
 from linear_cli._render import echo_comments, echo_issue_summary, estimate_text, issue_times_text
+
+_CHILD_FIELDS = """
+        identifier title subIssueSortOrder state { name } priority assignee { name }
+        labels { nodes { name } } estimate createdAt startedAt completedAt updatedAt
+        documents { nodes { id } }
+"""
+
+# $withComments embeds the first page of full comments under the "commentThread" alias; without
+# it, the plain "comments" field carries only IDs for the count.
+_ISSUE_QUERY = f"""
+query Issue($id: String!, $withComments: Boolean!) {{
+  issue(id: $id) {{
+    id identifier title description priority estimate url
+    createdAt startedAt completedAt updatedAt
+    state {{ name type }}
+    assignee {{ name }}
+    labels {{ nodes {{ id name }} }}
+    team {{ id key }}
+    project {{ id name state }}
+    projectMilestone {{ id name }}
+    parent {{ identifier title }}
+    children {{ {PAGE_INFO} nodes {{ {_CHILD_FIELDS} }} }}
+    documents {{ nodes {{ id title }} }}
+    comments @skip(if: $withComments) {{ nodes {{ id }} }}
+    commentThread: comments(first: 100) @include(if: $withComments) {{
+      {PAGE_INFO} nodes {{ {COMMENT_FIELDS} }}
+    }}
+  }}
+}}
+"""
 
 
 @click.command("view")
@@ -32,7 +62,7 @@ def view(issue_ids: tuple[str, ...], include_comments: bool) -> None:
 
 def _view_one(issue_id: str, include_comments: bool) -> None:
     """Print one issue, then write its edit file and print the path."""
-    data = execute(ISSUE_QUERY, {"id": issue_id, "withComments": include_comments})
+    data = execute(_ISSUE_QUERY, {"id": issue_id, "withComments": include_comments})
     node = data.get("issue")
     if not node:
         raise LinearError("issue not found")
@@ -44,7 +74,7 @@ def _view_one(issue_id: str, include_comments: bool) -> None:
             ["issue", "comments"],
             first_page=node.get("commentThread") or {},
         )
-    node["children"] = {"nodes": nested_nodes(node, "issue.children", ISSUE_CHILD_FIELDS)}
+    node["children"] = {"nodes": nested_nodes(node, "issue.children", _CHILD_FIELDS)}
 
     issue = Issue.from_graphql(node)
     comment_count = len(comment_nodes) if include_comments else issue.comment_count
