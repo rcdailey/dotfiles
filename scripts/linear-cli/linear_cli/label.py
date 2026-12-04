@@ -5,7 +5,6 @@ from __future__ import annotations
 import click
 
 from linear_cli._click import HelpfulGroup
-from linear_cli._errors import LinearError, die
 from linear_cli._graphql import MAX_PAGE, PAGE_INFO, paginate
 from linear_cli._models import Label
 from linear_cli._queries import LABEL_GROUPS_QUERY, LABELS_QUERY
@@ -21,11 +20,7 @@ def cli() -> None:
 def list_groups() -> None:
     """List label group names, one per line."""
     variables = {"filter": {"isGroup": {"eq": True}}, "first": MAX_PAGE}
-    try:
-        nodes = paginate(LABEL_GROUPS_QUERY, variables, ["issueLabels"])
-    except LinearError as exc:
-        die(str(exc))
-
+    nodes = paginate(LABEL_GROUPS_QUERY, variables, ["issueLabels"])
     if not nodes:
         click.echo("no groups found")
         return
@@ -56,12 +51,7 @@ def list_labels(groups: tuple[str, ...]) -> None:
 
 def _list_all() -> None:
     """Fetch all labels via pagination and partition into groups vs ungrouped."""
-    variables: dict = {"filter": None, "first": 250, "after": None}
-    try:
-        nodes = paginate(LABELS_QUERY, variables, ["issueLabels"])
-    except LinearError as exc:
-        die(str(exc))
-
+    nodes = paginate(LABELS_QUERY, {"filter": None, "first": MAX_PAGE}, ["issueLabels"])
     if not nodes:
         click.echo("no labels found")
         return
@@ -90,15 +80,12 @@ def _list_with_groups(group_names: tuple[str, ...]) -> None:
     ]
     batch.run()
     for group_name, filt, alias in zip(group_names, filters, aliases, strict=True):
-        try:
-            nodes = paginate(
-                LABELS_QUERY,
-                {"filter": filt, "first": MAX_PAGE},
-                ["issueLabels"],
-                first_page=batch.data.get(alias) or {},
-            )
-        except LinearError as exc:
-            die(str(exc))
+        nodes = paginate(
+            LABELS_QUERY,
+            {"filter": filt, "first": MAX_PAGE},
+            ["issueLabels"],
+            first_page=batch.data.get(alias) or {},
+        )
         click.echo(f"{group_name} (group)")
         for node in nodes:
             if name := node.get("name", ""):

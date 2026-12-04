@@ -9,8 +9,8 @@ import click
 
 from linear_cli._click import HelpfulGroup
 from linear_cli._edit_file import check_edit_file, read_edit_file, read_markdown, write_edit_file
-from linear_cli._errors import LinearError, die
-from linear_cli._graphql import MAX_PAGE, PAGE_INFO, execute, paginate_limited
+from linear_cli._errors import LinearError
+from linear_cli._graphql import MAX_PAGE, PAGE_INFO, execute, mutate, paginate_limited
 from linear_cli._models import Document
 from linear_cli._queries import (
     DOCUMENT_CREATE_MUTATION,
@@ -50,17 +50,13 @@ def list_documents(project_ref: str | None, limit: int) -> None:
     batch.run()
     if get_project:
         get_project()
-    try:
-        nodes, more = paginate_limited(
-            DOCUMENTS_QUERY,
-            {"filter": doc_filter, "first": MAX_PAGE},
-            ["documents"],
-            limit,
-            first_page=batch.data.get(alias) or {},
-        )
-    except LinearError as exc:
-        die(str(exc))
-
+    nodes, more = paginate_limited(
+        DOCUMENTS_QUERY,
+        {"filter": doc_filter, "first": MAX_PAGE},
+        ["documents"],
+        limit,
+        first_page=batch.data.get(alias) or {},
+    )
     if not nodes:
         click.echo("no documents found")
         return
@@ -84,14 +80,10 @@ def _version(doc: Document) -> str:
 
 
 def _fetch_document(doc_id: str) -> Document:
-    """Fetch one document; dies when the request fails or the document does not exist."""
-    try:
-        data = execute(DOCUMENT_QUERY, {"id": doc_id})
-    except LinearError as exc:
-        die(str(exc))
-    node = data.get("document")
+    """Fetch one document; fails when the request fails or the document does not exist."""
+    node = execute(DOCUMENT_QUERY, {"id": doc_id}).get("document")
     if not node:
-        die(f"document '{doc_id}' not found")
+        raise LinearError(f"document '{doc_id}' not found")
     return Document.from_graphql(node)
 
 
@@ -137,21 +129,17 @@ def view_document(doc_id: str) -> None:
 )
 def create_document(issue_ref: str, source_path: Path) -> None:
     """Create a document attached to an issue."""
-    try:
-        title, content = read_markdown(source_path)
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        die(f"{source_path}: {exc}")
+    title, content = read_markdown(source_path)
     batch = Batch()
     get_issue = batch.issue(issue_ref)
     batch.run()
     input_data = {"issueId": get_issue()["id"], "title": title, "content": content}
-    try:
-        data = execute(DOCUMENT_CREATE_MUTATION, {"input": input_data})
-    except LinearError as exc:
-        die(str(exc))
-    result = data.get("documentCreate") or {}
-    if not result.get("success"):
-        die("document creation failed")
+    result = mutate(
+        DOCUMENT_CREATE_MUTATION,
+        {"input": input_data},
+        "documentCreate",
+        "document creation failed",
+    )
     doc = result.get("document") or {}
     click.echo(f"created document {doc.get('id')}  {doc.get('title')}")
     click.echo(doc.get("url"))
@@ -168,22 +156,17 @@ def create_document(issue_ref: str, source_path: Path) -> None:
 )
 def update_document(doc_id: str, edit_path: Path) -> None:
     """Update a document's title and content from its edit file."""
-    try:
-        edit = read_edit_file(edit_path)
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        die(f"{edit_path}: {exc}")
+    edit = read_edit_file(edit_path)
     current = _fetch_document(doc_id)
     if current.trashed:
-        die(f"document '{doc_id}' is deleted (in trash); not updated")
+        raise LinearError(f"document '{doc_id}' is deleted (in trash); not updated")
     check_edit_file(edit, current.id, _version(current), f"document view {current.id}")
-    input_data = {"title": edit.title, "content": edit.body}
-    try:
-        data = execute(DOCUMENT_UPDATE_MUTATION, {"id": current.id, "input": input_data})
-    except LinearError as exc:
-        die(str(exc))
-    result = data.get("documentUpdate") or {}
-    if not result.get("success"):
-        die("document update failed")
+    result = mutate(
+        DOCUMENT_UPDATE_MUTATION,
+        {"id": current.id, "input": {"title": edit.title, "content": edit.body}},
+        "documentUpdate",
+        "document update failed",
+    )
     edit_path.unlink(missing_ok=True)
     doc = result.get("document") or {}
     click.echo(f"updated document {doc.get('id')}  {doc.get('title')}")
@@ -193,10 +176,5 @@ def update_document(doc_id: str, edit_path: Path) -> None:
 @click.argument("doc_id")
 def delete_document(doc_id: str) -> None:
     """Delete a document by ID."""
-    try:
-        data = execute(DOCUMENT_DELETE_MUTATION, {"id": doc_id})
-    except LinearError as exc:
-        die(str(exc))
-    if not (data.get("documentDelete") or {}).get("success"):
-        die("document deletion failed")
+    mutate(DOCUMENT_DELETE_MUTATION, {"id": doc_id}, "documentDelete", "document deletion failed")
     click.echo(f"document deleted: {doc_id}")

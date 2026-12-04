@@ -11,9 +11,9 @@ from typing import Any
 import click
 
 from linear_cli._click import HelpfulGroup
-from linear_cli._edit_file import EditFile, check_edit_file, read_edit_file, write_edit_file
-from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute, nested_nodes, paginate
+from linear_cli._edit_file import check_edit_file, read_edit_file, write_edit_file
+from linear_cli._errors import LinearError
+from linear_cli._graphql import execute, mutate, nested_nodes, paginate
 from linear_cli._models import Comment, Issue, priority_label
 from linear_cli._queries import (
     COMMENTS_QUERY,
@@ -125,7 +125,7 @@ def _issue_filter(opts: _IssueQuery, batch: Batch) -> tuple[dict, list[Callable[
     """Translate CLI filters into one server-side IssueFilter.
 
     Names stay in the filter for Linear to match, so no lookup request precedes the issue query.
-    Existence checks ride in ``batch`` alongside it; the returned getters die with the same
+    Existence checks ride in ``batch`` alongside it; the returned getters fail with the same
     not-found errors a separate lookup would raise.
     """
     cycle = _cycle_filter(opts.cycle) if opts.cycle else None
@@ -166,13 +166,15 @@ def _issue_filter(opts: _IssueQuery, batch: Batch) -> tuple[dict, list[Callable[
 
 
 def _cycle_filter(cycle: str) -> dict:
-    """Translate --cycle into a CycleFilter; dies on a value that is not a cycle reference."""
+    """Translate --cycle into a CycleFilter; fails on a value that is not a cycle reference."""
     if cycle == "active":
         return {"isActive": {"eq": True}}
     if cycle == "previous":
         return {"isPrevious": {"eq": True}}
     if not cycle.isdigit():
-        die(f"unknown cycle value '{cycle}'; expected 'active', 'previous', or an integer")
+        raise LinearError(
+            f"unknown cycle value '{cycle}'; expected 'active', 'previous', or an integer"
+        )
     return {"number": {"eq": int(cycle)}}
 
 
@@ -181,7 +183,12 @@ def _team_checks(team_key: str, needs_active: bool, batch: Batch) -> list[Callab
     team = batch.team_node(team_key, "id activeCycle { number }" if needs_active else "id")
     if not needs_active:
         return [team]
-    return [team, lambda: team().get("activeCycle") or die("no active cycle found for team")]
+
+    def check_active_cycle() -> None:
+        if not team().get("activeCycle"):
+            raise LinearError("no active cycle found for team")
+
+    return [team, check_active_cycle]
 
 
 def _project_scope(
@@ -228,13 +235,9 @@ def _show_issues(opts: _IssueQuery, term: str | None) -> None:
     batch.run()
     for check in checks:
         check()
-    try:
-        nodes = paginate(
-            query, variables, [path], limit=opts.limit, first_page=batch.data.get(alias) or {}
-        )
-    except LinearError as exc:
-        die(str(exc))
-
+    nodes = paginate(
+        query, variables, [path], limit=opts.limit, first_page=batch.data.get(alias) or {}
+    )
     _print_scope(opts.project_name, opts.milestone_name)
     if not nodes:
         click.echo("no issues found")
@@ -478,11 +481,7 @@ def _echo_issue_body(issue: Issue) -> None:
 @click.argument("issue_id")
 def history(issue_id: str) -> None:
     """Show who changed what on an issue, oldest first."""
-    try:
-        nodes = paginate(ISSUE_HISTORY_QUERY, {"id": issue_id, "first": 100}, ["issue", "history"])
-    except LinearError as exc:
-        die(str(exc))
-
+    nodes = paginate(ISSUE_HISTORY_QUERY, {"id": issue_id, "first": 100}, ["issue", "history"])
     if not nodes:
         click.echo("no history")
         return
@@ -565,13 +564,10 @@ def create(**options: Any) -> None:
     # Fields run in order, so relations see the created issue. Linear applies a mutation document
     # atomically: if any relation fails, the issue is not created either.
     mutation = f"mutation({', '.join(decls)}) {{\n  " + "\n  ".join(fields) + "\n}"
-    try:
-        data = execute(mutation, variables)
-    except LinearError as exc:
-        die(str(exc))
+    data = execute(mutation, variables)
     results = [data.get("issueCreate")] + [data.get(f"r{i}") for i in range(len(targets))]
     if not all((result or {}).get("success") for result in results):
-        die("issue creation failed")
+        raise LinearError("issue creation failed")
 
     issue = (data.get("issueCreate") or {}).get("issue") or {}
     click.echo(f"created {issue.get('identifier')}  {issue.get('title')}")
@@ -632,7 +628,7 @@ def update(issue_ids: tuple[str, ...], **options: Any) -> None:
 
 def _update_one(issue_ref: str, opts: _UpdateOptions) -> None:
     """Resolve every name in one lookup request, then apply one issue update."""
-    edit = _read_edit(opts.edit_path) if opts.edit_path else None
+    edit = read_edit_file(opts.edit_path) if opts.edit_path else None
     title, description = (edit.title, edit.body) if edit else (opts.title, opts.description)
     batch = Batch()
     get_issue = _register_issue_context(batch, issue_ref, opts, with_version=edit is not None)
@@ -660,7 +656,7 @@ def _update_one(issue_ref: str, opts: _UpdateOptions) -> None:
     if opts.estimate is not None:
         input_data["estimate"] = _estimate_value(opts.estimate)
     if not input_data and not batch and not (opts.project_name or opts.milestone_name):
-        die("no updates specified")
+        raise LinearError("no updates specified")
 
     batch.run()
     issue_node = get_issue() if get_issue else {}
@@ -677,21 +673,10 @@ def _update_one(issue_ref: str, opts: _UpdateOptions) -> None:
         input_data["parentId"] = get_parent()["id"]
     input_data.update(get_placement(issue_node.get("project")))
 
-    try:
-        issue = _update_issue(issue_ref, input_data)
-    except LinearError as exc:
-        die(str(exc))
+    issue = _update_issue(issue_ref, input_data)
     if opts.edit_path:
         opts.edit_path.unlink(missing_ok=True)
     click.echo(f"updated {issue.get('identifier')}  {issue.get('title')}")
-
-
-def _read_edit(path: Path) -> EditFile:
-    """Parse an edit file; dies naming the file and the first problem found."""
-    try:
-        return read_edit_file(path)
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        die(f"{path}: {exc}")
 
 
 def _register_issue_context(
@@ -721,10 +706,10 @@ def _register_issue_context(
 
 
 def _issue_state_id(issue_node: dict, state_name: str) -> str:
-    """Return the state matched within the issue's team; dies when the team has no such state."""
+    """Return the state matched within the issue's team; fails when the team has no such state."""
     states = ((issue_node.get("team") or {}).get("states") or {}).get("nodes", [])
     if not states:
-        die(f"state '{state_name}' not found")
+        raise LinearError(f"state '{state_name}' not found")
     return states[0]["id"]
 
 
@@ -772,7 +757,7 @@ def _register_placement(
         if get_scope and own_project:
             milestones = (own_project.get("projectMilestones") or {}).get("nodes", [])
             if not milestones:
-                die(f"milestone '{milestone_name}' not found in project")
+                raise LinearError(f"milestone '{milestone_name}' not found in project")
             fields["projectMilestoneId"] = milestones[0]["id"]
         elif get_scope:
             fields["projectId"], fields["projectMilestoneId"] = get_scope()
@@ -799,13 +784,13 @@ def order(issue_ids: tuple[str, ...], sub_issues: bool) -> None:
     nodes = _order_nodes(issue_ids, field)
     identifiers = [node["identifier"] for node in nodes]
     if len({node["id"] for node in nodes}) < len(nodes):
-        die(f"each issue may appear once: {' '.join(identifiers)}")
+        raise LinearError(f"each issue may appear once: {' '.join(identifiers)}")
     parents = [(node.get("parent") or {}).get("identifier") for node in nodes]
     if sub_issues and (None in parents or len(set(parents)) > 1):
         listing = ", ".join(
             f"{i} -> {p or 'none'}" for i, p in zip(identifiers, parents, strict=True)
         )
-        die(f"--sub-issues needs issues with one shared parent; parents: {listing}")
+        raise LinearError(f"--sub-issues needs issues with one shared parent; parents: {listing}")
     scope = f" under {parents[0]}" if sub_issues else ""
 
     # Reads shortly after a write can return positions from before it, so success is reported
@@ -821,14 +806,16 @@ def order(issue_ids: tuple[str, ...], sub_issues: bool) -> None:
         final = [moves.get(index, position) for index, position in enumerate(positions)]
         for index in range(1, len(final)):
             if not final[index - 1] < final[index]:
-                die(
+                raise LinearError(
                     f"no room to place {identifiers[index]} after {identifiers[index - 1]}; "
                     "their positions are too close"
                 )
         _apply_positions(nodes, field, moves)
         moved.update(moves)
     else:
-        die(f"Linear still reports {' '.join(identifiers)} out of order; rerun the command")
+        raise LinearError(
+            f"Linear still reports {' '.join(identifiers)} out of order; rerun the command"
+        )
 
     if not moved:
         click.echo(f"already in order{scope}: {' '.join(identifiers)}")
@@ -862,12 +849,9 @@ def _apply_positions(nodes: list[dict], field: str, moves: dict[int, float]) -> 
         variables[f"v{index}"] = {field: position}
     # Linear applies a mutation document atomically, so a failure moves no issue.
     mutation = f"mutation({', '.join(decls)}) {{\n  " + "\n  ".join(fields) + "\n}"
-    try:
-        data = execute(mutation, variables)
-    except LinearError as exc:
-        die(str(exc))
+    data = execute(mutation, variables)
     if not all((data.get(f"u{index}") or {}).get("success") for index in moves):
-        die("issue order update failed")
+        raise LinearError("issue order update failed")
 
 
 # Largest gap between a moved issue and the kept issue it follows. Positions Linear assigns
@@ -945,10 +929,8 @@ def _estimate_value(raw: str) -> float | None:
 
 def _update_issue(issue_ref: str, input_data: dict) -> dict:
     """Apply one issue update and return the updated issue node."""
-    data = execute(ISSUE_UPDATE_MUTATION, {"id": issue_ref, "input": input_data})
-    result = data.get("issueUpdate") or {}
-    if not result.get("success"):
-        raise LinearError("issue update failed")
+    variables = {"id": issue_ref, "input": input_data}
+    result = mutate(ISSUE_UPDATE_MUTATION, variables, "issueUpdate", "issue update failed")
     return result.get("issue") or {}
 
 

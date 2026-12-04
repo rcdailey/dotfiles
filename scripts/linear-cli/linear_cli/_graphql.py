@@ -14,7 +14,7 @@ import click
 
 from linear_cli import _auth, _http
 from linear_cli._config import LINEAR_BASE_URL
-from linear_cli._errors import LinearError, die
+from linear_cli._errors import LinearError
 
 _REQUESTS_WARN_BELOW = 100
 _COMPLEXITY_WARN_SHARE = 0.05
@@ -105,7 +105,7 @@ def _get_auth_header() -> dict:
         return {"Authorization": tokens["api_key"]}
     token = _auth.get_access_token(tokens)
     if not token:
-        die("not authenticated; run 'linear auth login' or set LINEAR_API_KEY")
+        raise LinearError("not authenticated; run 'linear auth login' or set LINEAR_API_KEY")
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -192,6 +192,18 @@ def execute(query: str, variables: dict | None = None) -> dict:
     if errors:
         raise LinearError(_error_message(errors))
     return _data(body)
+
+
+def mutate(document: str, variables: dict, field: str, failure: str) -> dict:
+    """Run a one-field mutation and return that field's payload.
+
+    Linear reports some rejected mutations as ``success: false`` rather than an error; this
+    raises LinearError with ``failure`` (such as "comment creation failed") for those.
+    """
+    result = execute(document, variables).get(field) or {}
+    if not result.get("success"):
+        raise LinearError(failure)
+    return result
 
 
 def paginate(

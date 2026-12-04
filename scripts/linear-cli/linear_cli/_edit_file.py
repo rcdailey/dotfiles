@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from linear_cli._errors import die
+from linear_cli._errors import LinearError
 
 
 @dataclass(frozen=True)
@@ -48,45 +48,53 @@ def write_edit_file(identifier: str, version: str, title: str, body: str) -> Pat
 
 
 def read_edit_file(path: Path) -> EditFile:
-    """Parse an edit file. Raises ValueError naming the first problem found."""
-    lines = path.read_text(encoding="utf-8").split("\n")
+    """Parse an edit file. Raises LinearError naming the file and the first problem found."""
+    lines = _read_lines(path)
     if not lines or lines[0] != "---" or "---" not in lines[1:]:
-        raise ValueError("missing frontmatter")
+        raise LinearError(f"{path}: missing frontmatter")
     end = lines.index("---", 1)
     meta = dict(line.split(": ", 1) for line in lines[1:end] if ": " in line)
     identifier, version = meta.get("identifier"), meta.get("version")
     if not identifier or not version:
-        raise ValueError("frontmatter needs identifier and version")
-    title, body = _split_title(lines[end + 1 :], "first line after frontmatter")
+        raise LinearError(f"{path}: frontmatter needs identifier and version")
+    title, body = _split_title(path, lines[end + 1 :], "first line after frontmatter")
     return EditFile(identifier, version, title, body)
 
 
 def read_markdown(path: Path) -> tuple[str, str]:
     """Split a plain Markdown file into its leading `# ` title and the body below it.
 
-    Raises ValueError when the first non-blank line is not a `# <title>` heading.
+    Raises LinearError when the file cannot be read or the first non-blank line is not a
+    `# <title>` heading.
     """
-    return _split_title(path.read_text(encoding="utf-8").split("\n"), "first line")
+    return _split_title(path, _read_lines(path), "first line")
+
+
+def _read_lines(path: Path) -> list[str]:
+    try:
+        return path.read_text(encoding="utf-8").split("\n")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise LinearError(f"{path}: {exc}") from exc
 
 
 def check_edit_file(edit: EditFile, identifier: str, version: str, view_command: str) -> None:
-    """Die unless the edit file belongs to this entity and no change landed since it was written.
+    """Fail unless the edit file belongs to this entity and no change landed since it was written.
 
     The check and the mutation are separate requests, so a change landing between them still
     gets overwritten; Linear's update mutations have no conditional-write input to close that gap.
     """
     if edit.identifier != identifier:
-        die(f"edit file is for {edit.identifier}, not {identifier}")
+        raise LinearError(f"edit file is for {edit.identifier}, not {identifier}")
     if edit.version != version:
-        die(
+        raise LinearError(
             f"{edit.identifier} changed after the edit file was written; "
             f"run `{view_command}` again and reapply the edits"
         )
 
 
-def _split_title(lines: list[str], where: str) -> tuple[str, str]:
+def _split_title(path: Path, lines: list[str], where: str) -> tuple[str, str]:
     while lines and not lines[0].strip():
         lines = lines[1:]
     if not lines or not lines[0].startswith("# ") or not lines[0][2:].strip():
-        raise ValueError(f"{where} must be '# <title>'")
+        raise LinearError(f"{path}: {where} must be '# <title>'")
     return lines[0][2:].strip(), "\n".join(lines[1:]).strip("\n")

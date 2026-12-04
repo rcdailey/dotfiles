@@ -27,7 +27,7 @@ import click
 
 from linear_cli import _http
 from linear_cli._config import LINEAR_BASE_URL
-from linear_cli._errors import LinearError, die
+from linear_cli._errors import LinearError
 
 # The token endpoint shares the API's origin, so LINEAR_BASE_URL redirects both.
 _LINEAR_TOKEN_URL = urllib.parse.urljoin(LINEAR_BASE_URL, "/oauth/token")
@@ -184,14 +184,6 @@ def get_access_token(tokens: dict | None) -> str | None:
     return tokens.get("access_token")
 
 
-def get_stored_api_key() -> str | None:
-    """Return stored API key if tokens file contains one, else None."""
-    tokens = load_tokens()
-    if tokens and tokens.get("auth_type") == "api_key":
-        return tokens.get("api_key") or None
-    return None
-
-
 def save_api_key(key: str) -> None:
     """Persist an API key to token storage."""
     save_tokens({"api_key": key, "auth_type": "api_key"})
@@ -258,32 +250,28 @@ def run_oauth_flow(client_id: str, port: int) -> dict:
     webbrowser.open(auth_url)
 
     if not event.wait(timeout=_OAUTH_TIMEOUT + 2):
-        die("timeout waiting for OAuth callback")
+        raise LinearError("timeout waiting for OAuth callback")
 
     thread.join(timeout=2)
 
     if captured.get("error"):
-        die(f"OAuth error: {captured['error']}")
+        raise LinearError(f"OAuth error: {captured['error']}")
     if captured.get("state") != state:
-        die("OAuth state mismatch; possible CSRF attack")
+        raise LinearError("OAuth state mismatch; possible CSRF attack")
 
     code = captured.get("code")
     if not code:
-        die("no authorization code received")
+        raise LinearError("no authorization code received")
 
-    try:
-        token_data = _post_token(
-            {
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": redirect_uri,
-                "client_id": client_id,
-                "code_verifier": verifier,
-            }
-        )
-    except LinearError as exc:
-        die(str(exc))
-
+    token_data = _post_token(
+        {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "client_id": client_id,
+            "code_verifier": verifier,
+        }
+    )
     tokens: dict = {
         "access_token": token_data["access_token"],
         "refresh_token": token_data.get("refresh_token", ""),

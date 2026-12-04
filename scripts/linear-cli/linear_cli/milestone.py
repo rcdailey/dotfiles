@@ -7,8 +7,8 @@ import shlex
 import click
 
 from linear_cli._click import HelpfulGroup
-from linear_cli._errors import LinearError, die
-from linear_cli._graphql import PAGE_INFO, execute, nested_nodes, paginate
+from linear_cli._errors import LinearError
+from linear_cli._graphql import PAGE_INFO, mutate, nested_nodes, paginate
 from linear_cli._models import Issue, Milestone
 from linear_cli._queries import (
     ISSUE_CONNECTION,
@@ -38,11 +38,7 @@ def list_milestones(project: str) -> None:
         project, f"id projectMilestones {{ {PAGE_INFO} nodes {{ {MILESTONE_FIELDS} }} }}"
     )
     batch.run()
-    node = get_project()
-    try:
-        nodes = nested_nodes(node, "project.projectMilestones", MILESTONE_FIELDS)
-    except LinearError as exc:
-        die(str(exc))
+    nodes = nested_nodes(get_project(), "project.projectMilestones", MILESTONE_FIELDS)
     if not nodes:
         click.echo("no milestones found")
         return
@@ -78,13 +74,9 @@ def view_milestone(milestone_name: str, project: str, limit: int, show_all: bool
 
     issue_filt = {"projectMilestone": {"id": {"eq": ms_node["id"]}}}
     variables: dict = {"filter": issue_filt, "first": _ISSUE_PAGE}
-    try:
-        issue_nodes = paginate(
-            ISSUES_QUERY, variables, ["issues"], first_page=ms_node.get("issues") or {}
-        )
-    except LinearError as exc:
-        die(str(exc))
-
+    issue_nodes = paginate(
+        ISSUES_QUERY, variables, ["issues"], first_page=ms_node.get("issues") or {}
+    )
     click.echo("")
     if not issue_nodes:
         click.echo("no issues in this milestone")
@@ -120,21 +112,18 @@ def create_milestone(
     if target_date:
         inp["targetDate"] = target_date
 
-    try:
-        data = execute(MILESTONE_CREATE_MUTATION, {"input": inp})
-    except LinearError as exc:
-        die(str(exc))
-
-    result = data.get("projectMilestoneCreate") or {}
-    if not result.get("success"):
-        die("milestone creation failed")
-
+    result = mutate(
+        MILESTONE_CREATE_MUTATION,
+        {"input": inp},
+        "projectMilestoneCreate",
+        "milestone creation failed",
+    )
     ms = result.get("projectMilestone") or {}
     click.echo(f"milestone created: {ms.get('name', name)}")
 
 
 def _lookup_milestone(name: str, project: str, selection: str = "id") -> dict:
-    """Resolve a milestone by name within a project in one request; dies when either is missing."""
+    """Resolve a milestone by name within a project in one request; fails when either is missing."""
     batch = Batch()
     get_project = batch.project_id(project)
     get_milestone = batch.milestone(name, project_filter(project), selection)
@@ -165,18 +154,15 @@ def update_milestone(
     if target_date is not None:
         inp["targetDate"] = None if is_none(target_date) else target_date
     if not inp:
-        die("no update fields provided")
+        raise LinearError("no update fields provided")
 
     milestone_id = _lookup_milestone(milestone_name, project)["id"]
-    try:
-        data = execute(MILESTONE_UPDATE_MUTATION, {"id": milestone_id, "input": inp})
-    except LinearError as exc:
-        die(str(exc))
-
-    result = data.get("projectMilestoneUpdate") or {}
-    if not result.get("success"):
-        die("milestone update failed")
-
+    result = mutate(
+        MILESTONE_UPDATE_MUTATION,
+        {"id": milestone_id, "input": inp},
+        "projectMilestoneUpdate",
+        "milestone update failed",
+    )
     ms = result.get("projectMilestone") or {}
     click.echo(f"milestone updated: {ms.get('name', milestone_name)}")
 
@@ -202,19 +188,16 @@ def delete_milestone(milestone_name: str, project: str, force: bool) -> None:
         f"{n.get('identifier')} [{(n.get('state') or {}).get('name')}]" for n in attached
     )
     if attached and not force:
-        die(
+        raise LinearError(
             f"milestone '{milestone_name}' has {len(attached)}{more} issues: {listing}; "
             "move them first or pass --force"
         )
-    try:
-        data = execute(MILESTONE_DELETE_MUTATION, {"id": node["id"]})
-    except LinearError as exc:
-        die(str(exc))
-
-    result = data.get("projectMilestoneDelete") or {}
-    if not result.get("success"):
-        die("milestone deletion failed")
-
+    mutate(
+        MILESTONE_DELETE_MUTATION,
+        {"id": node["id"]},
+        "projectMilestoneDelete",
+        "milestone deletion failed",
+    )
     click.echo(f"milestone deleted: {milestone_name}")
     if attached:
         click.echo(f"issues that lost it ({len(attached)}{more}): {listing}")

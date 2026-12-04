@@ -5,7 +5,6 @@ from __future__ import annotations
 import click
 
 from linear_cli._click import HelpfulGroup
-from linear_cli._errors import LinearError, die
 from linear_cli._graphql import MAX_PAGE, PAGE_INFO, nested_nodes, paginate
 from linear_cli._models import State
 from linear_cli._queries import STATE_FIELDS, STATES_QUERY
@@ -29,14 +28,11 @@ def _team_states(team_key: str) -> list[dict]:
 @click.option("--team", "team_key", default=None, help="Team key (e.g. ENG).")
 def list_states(team_key: str | None) -> None:
     """List workflow states, optionally filtered by team."""
-    try:
-        nodes = (
-            _team_states(team_key)
-            if team_key
-            else paginate(STATES_QUERY, {"first": MAX_PAGE}, ["workflowStates"])
-        )
-    except LinearError as exc:
-        die(str(exc))
+    nodes = (
+        _team_states(team_key)
+        if team_key
+        else paginate(STATES_QUERY, {"first": MAX_PAGE}, ["workflowStates"])
+    )
     if not nodes:
         click.echo("no states found")
         return

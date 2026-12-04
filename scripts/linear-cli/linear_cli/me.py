@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import click
 
-from linear_cli._errors import LinearError, die
 from linear_cli._graphql import execute
 from linear_cli._models import User
 from linear_cli._queries import VIEWER_QUERY
@@ -13,11 +12,7 @@ from linear_cli._queries import VIEWER_QUERY
 @click.command()
 def cli() -> None:
     """Print the authenticated user's info."""
-    try:
-        data = execute(VIEWER_QUERY)
-    except LinearError as exc:
-        die(str(exc))
-
+    data = execute(VIEWER_QUERY)
     user = User.from_graphql(data.get("viewer", {}))
     click.echo(f"id:           {user.id}")
     click.echo(f"name:         {user.name}")

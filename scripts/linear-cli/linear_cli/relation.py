@@ -5,8 +5,8 @@ from __future__ import annotations
 import click
 
 from linear_cli._click import HelpfulGroup
-from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute
+from linear_cli._errors import LinearError
+from linear_cli._graphql import execute, mutate
 from linear_cli._models import Relation
 from linear_cli._queries import (
     ISSUE_RELATION_CREATE_MUTATION,
@@ -38,18 +38,6 @@ def relation_input(issue_id: str, type: str, related_id: str) -> dict:
     return {"issueId": source_id, "relatedIssueId": target_id, "type": api_type}
 
 
-def create_relation(issue_id: str, type: str, related_id: str) -> dict:
-    """Create one relation given in CLI terms and return the created relation node."""
-    data = execute(
-        ISSUE_RELATION_CREATE_MUTATION,
-        {"input": relation_input(issue_id, type, related_id)},
-    )
-    result = data.get("issueRelationCreate") or {}
-    if not result.get("success"):
-        raise LinearError("relation creation failed")
-    return result.get("issueRelation") or {}
-
-
 def _names(issue: dict | None, ref: str) -> bool:
     """Return whether ``ref`` is the issue's identifier or UUID, ignoring case."""
     return ref.lower() in {((issue or {}).get(key) or "").lower() for key in ("id", "identifier")}
@@ -64,14 +52,9 @@ def cli() -> None:
 @click.argument("issue_id")
 def list_relations(issue_id: str) -> None:
     """List relations on an issue."""
-    try:
-        data = execute(ISSUE_RELATIONS_QUERY, {"id": issue_id})
-    except LinearError as exc:
-        die(str(exc))
-
-    issue = data.get("issue")
+    issue = execute(ISSUE_RELATIONS_QUERY, {"id": issue_id}).get("issue")
     if not issue:
-        die(f"issue '{issue_id}' not found")
+        raise LinearError(f"issue '{issue_id}' not found")
 
     direct = [
         (Relation.from_graphql(n), False) for n in (issue.get("relations") or {}).get("nodes", [])
@@ -98,11 +81,13 @@ def list_relations(issue_id: str) -> None:
 @click.argument("related_id")
 def add_relation(issue_id: str, type: str, related_id: str) -> None:
     """Add a relation between two issues."""
-    try:
-        rel = create_relation(issue_id, type, related_id)
-    except LinearError as exc:
-        die(str(exc))
-    click.echo(f"relation created: {type}  {rel.get('id')}")
+    result = mutate(
+        ISSUE_RELATION_CREATE_MUTATION,
+        {"input": relation_input(issue_id, type, related_id)},
+        "issueRelationCreate",
+        "relation creation failed",
+    )
+    click.echo(f"relation created: {type}  {(result.get('issueRelation') or {}).get('id')}")
 
 
 @cli.command("remove")
@@ -112,14 +97,9 @@ def add_relation(issue_id: str, type: str, related_id: str) -> None:
 def remove_relation(issue_id: str, type: str, related_id: str) -> None:
     """Remove a relation between two issues."""
     source_id, api_type, target_id = _resolve(issue_id, type, related_id)
-    try:
-        data = execute(ISSUE_RELATIONS_QUERY, {"id": source_id})
-    except LinearError as exc:
-        die(str(exc))
-
-    issue = data.get("issue")
+    issue = execute(ISSUE_RELATIONS_QUERY, {"id": source_id}).get("issue")
     if not issue:
-        die(f"issue '{source_id}' not found")
+        raise LinearError(f"issue '{source_id}' not found")
 
     relation_id = next(
         (
@@ -131,15 +111,12 @@ def remove_relation(issue_id: str, type: str, related_id: str) -> None:
     )
 
     if not relation_id:
-        die(f"relation '{type} {related_id}' not found on issue '{issue_id}'")
+        raise LinearError(f"relation '{type} {related_id}' not found on issue '{issue_id}'")
 
-    try:
-        del_data = execute(ISSUE_RELATION_DELETE_MUTATION, {"id": relation_id})
-    except LinearError as exc:
-        die(str(exc))
-
-    result = del_data.get("issueRelationDelete") or {}
-    if not result.get("success"):
-        die("relation removal failed")
-
+    mutate(
+        ISSUE_RELATION_DELETE_MUTATION,
+        {"id": relation_id},
+        "issueRelationDelete",
+        "relation removal failed",
+    )
     click.echo(f"relation removed: {type}  {related_id}")

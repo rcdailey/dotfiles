@@ -4,13 +4,23 @@ from __future__ import annotations
 
 import click
 
+from linear_cli._errors import LinearError
+
 
 class HelpfulGroup(click.Group):
-    """Click group that appends the failing command's help to usage errors."""
+    """Click group that reports command failures.
+
+    A LinearError, the CLI's one failure type, prints ``error: <message>`` and exits 1, so
+    commands raise it instead of handling errors themselves. Usage errors print the failing
+    command's help and exit 2.
+    """
 
     def invoke(self, ctx: click.Context) -> None:
         try:
             return super().invoke(ctx)
+        except LinearError as exc:
+            click.echo(f"error: {exc}", err=True)
+            raise SystemExit(1) from None
         except click.UsageError as exc:
             if exc.ctx is not None:
                 click.echo(exc.format_message(), err=True)
