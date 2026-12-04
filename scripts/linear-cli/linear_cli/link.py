@@ -7,7 +7,6 @@ import click
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError
 from linear_cli._graphql import execute, mutate
-from linear_cli._models import Attachment
 from linear_cli._queries import (
     ATTACHMENT_CREATE_MUTATION,
     ATTACHMENT_DELETE_MUTATION,
@@ -32,12 +31,9 @@ def list_links(issue_id: str) -> None:
     if not nodes:
         click.echo("no links")
         return
-    for node in nodes:
-        att = Attachment.from_graphql(node)
-        if att.title:
-            click.echo(f"{att.title}: {att.url}")
-        else:
-            click.echo(att.url)
+    for link in nodes:
+        title = link.get("title")
+        click.echo(f"{title}: {link.get('url')}" if title else link.get("url"))
 
 
 @cli.command("add")

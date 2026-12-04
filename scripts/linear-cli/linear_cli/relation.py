@@ -7,7 +7,6 @@ import click
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError
 from linear_cli._graphql import execute, mutate
-from linear_cli._models import Relation
 from linear_cli._queries import (
     ISSUE_RELATION_CREATE_MUTATION,
     ISSUE_RELATION_DELETE_MUTATION,
@@ -56,23 +55,21 @@ def list_relations(issue_id: str) -> None:
     if not issue:
         raise LinearError(f"issue '{issue_id}' not found")
 
-    direct = [
-        (Relation.from_graphql(n), False) for n in (issue.get("relations") or {}).get("nodes", [])
+    # Linear stores each relation once, on the source issue. Read from the target's
+    # inverseRelations, the other issue is under "issue" rather than "relatedIssue".
+    rows = [
+        (node.get("type") or "unknown", node.get("relatedIssue") or {})
+        for node in (issue.get("relations") or {}).get("nodes", [])
     ]
-    inverse = [
-        (Relation.from_graphql(n, inverse=True), True)
-        for n in (issue.get("inverseRelations") or {}).get("nodes", [])
-    ]
+    for node in (issue.get("inverseRelations") or {}).get("nodes", []):
+        rel_type = node.get("type") or "unknown"
+        rows.append((_INVERSE_DISPLAY.get(rel_type, rel_type), node.get("issue") or {}))
 
-    if not direct and not inverse:
+    if not rows:
         click.echo("no relations")
         return
-
-    for rel, is_inverse in direct + inverse:
-        rel_type = rel.type or "unknown"
-        if is_inverse:
-            rel_type = _INVERSE_DISPLAY.get(rel_type, rel_type)
-        click.echo(f"{rel_type}  {rel.related_identifier}  ({rel.related_title})")
+    for rel_type, other in rows:
+        click.echo(f"{rel_type}  {other.get('identifier')}  ({other.get('title')})")
 
 
 @cli.command("add")

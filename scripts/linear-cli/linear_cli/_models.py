@@ -12,67 +12,6 @@ def priority_label(p: int) -> str:
 
 
 @dataclass
-class User:
-    """Linear user."""
-
-    id: str | None
-    name: str | None
-    display_name: str | None
-    email: str | None
-    active: bool
-
-    @classmethod
-    def from_graphql(cls, data: dict) -> Self:
-        """Build from a GraphQL viewer/user node."""
-        return cls(
-            id=data.get("id"),
-            name=data.get("name"),
-            display_name=data.get("displayName"),
-            email=data.get("email"),
-            active=bool(data.get("active", True)),
-        )
-
-
-@dataclass
-class Team:
-    """Linear team."""
-
-    id: str | None
-    key: str | None
-    name: str | None
-
-    @classmethod
-    def from_graphql(cls, data: dict) -> Self:
-        return cls(
-            id=data.get("id"),
-            key=data.get("key"),
-            name=data.get("name"),
-        )
-
-
-@dataclass
-class State:
-    """Linear workflow state."""
-
-    id: str | None
-    name: str | None
-    type: str | None
-    color: str | None
-    position: float | None
-
-    @classmethod
-    def from_graphql(cls, data: dict) -> Self:
-        pos = data.get("position")
-        return cls(
-            id=data.get("id"),
-            name=data.get("name"),
-            type=data.get("type"),
-            color=data.get("color"),
-            position=float(pos) if pos is not None else None,
-        )
-
-
-@dataclass
 class Label:
     """Linear issue label."""
 
@@ -81,19 +20,16 @@ class Label:
     color: str | None
     is_group: bool = False
     parent_name: str | None = None
-    children: list[str] = field(default_factory=list)
 
     @classmethod
     def from_graphql(cls, data: dict) -> Self:
         parent = data.get("parent") or {}
-        child_nodes = (data.get("children") or {}).get("nodes", [])
         return cls(
             id=data.get("id"),
             name=data.get("name"),
             color=data.get("color"),
             is_group=bool(data.get("isGroup")),
             parent_name=parent.get("name"),
-            children=[c.get("name", "") for c in child_nodes if c.get("name")],
         )
 
 
@@ -204,45 +140,6 @@ class Comment:
             updated_at=data.get("updatedAt"),
             parent_id=(data.get("parent") or {}).get("id"),
             synced_services=services,
-        )
-
-
-@dataclass
-class Relation:
-    """Linear issue relation."""
-
-    id: str | None
-    type: str | None
-    related_identifier: str | None
-    related_title: str | None
-
-    @classmethod
-    def from_graphql(cls, data: dict, *, inverse: bool = False) -> Self:
-        # Linear stores each relation once, on the source issue. Reading it from the target's
-        # inverseRelations means the other issue is under "issue" rather than "relatedIssue".
-        related = data.get("issue" if inverse else "relatedIssue") or {}
-        return cls(
-            id=data.get("id"),
-            type=data.get("type"),
-            related_identifier=related.get("identifier"),
-            related_title=related.get("title"),
-        )
-
-
-@dataclass
-class Attachment:
-    """Linear issue attachment (URL link)."""
-
-    id: str | None
-    title: str | None
-    url: str | None
-
-    @classmethod
-    def from_graphql(cls, data: dict) -> Self:
-        return cls(
-            id=data.get("id"),
-            title=data.get("title"),
-            url=data.get("url"),
         )
 
 

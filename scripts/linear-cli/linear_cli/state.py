@@ -6,7 +6,6 @@ import click
 
 from linear_cli._click import HelpfulGroup
 from linear_cli._graphql import MAX_PAGE, PAGE_INFO, nested_nodes, paginate
-from linear_cli._models import State
 from linear_cli._queries import STATE_FIELDS, STATES_QUERY
 from linear_cli._resolve import Batch
 
@@ -36,6 +35,5 @@ def list_states(team_key: str | None) -> None:
     if not nodes:
         click.echo("no states found")
         return
-    for node in sorted(nodes, key=lambda n: (n.get("type", ""), n.get("position", 0))):
-        state = State.from_graphql(node)
-        click.echo(f"{state.type:12}  {state.name:30}  ({state.id})")
+    for state in sorted(nodes, key=lambda n: (n.get("type", ""), n.get("position", 0))):
+        click.echo(f"{state.get('type'):12}  {state.get('name'):30}  ({state.get('id')})")

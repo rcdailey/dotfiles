@@ -6,7 +6,6 @@ import click
 
 from linear_cli._click import HelpfulGroup
 from linear_cli._graphql import MAX_PAGE, PAGE_INFO, nested_nodes, paginate
-from linear_cli._models import Team, User
 from linear_cli._queries import TEAMS_QUERY, USER_FIELDS
 from linear_cli._resolve import Batch
 
@@ -23,9 +22,8 @@ def list_teams() -> None:
     if not nodes:
         click.echo("no teams found")
         return
-    for node in nodes:
-        team = Team.from_graphql(node)
-        click.echo(f"{team.key}  {team.name}  ({team.id})")
+    for team in nodes:
+        click.echo(f"{team.get('key')}  {team.get('name')}  ({team.get('id')})")
 
 
 @cli.command("members")
@@ -39,7 +37,6 @@ def members(team_key: str) -> None:
     if not nodes:
         click.echo("no members found")
         return
-    for node in nodes:
-        user = User.from_graphql(node)
-        status = "active" if user.active else "inactive"
-        click.echo(f"{user.name} <{user.email}>  [{status}]  ({user.id})")
+    for user in nodes:
+        status = "active" if user.get("active", True) else "inactive"
+        click.echo(f"{user.get('name')} <{user.get('email')}>  [{status}]  ({user.get('id')})")
