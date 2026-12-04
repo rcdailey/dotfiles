@@ -50,7 +50,7 @@ install_fedora_packages() {
   log_info "Installing dnf packages..."
   # Desktop packages, the login shell (fixed /usr/bin/zsh), and Homebrew's Linux prerequisites;
   # dnf skips packages that are already installed
-  sudo dnf install -y zsh pinentry-qt kitty fira-code-fonts procps-ng curl file git gcc ||
+  sudo dnf install -y zsh pinentry-qt kitty procps-ng curl file git gcc ||
     die "dnf package installation failed"
 }
 
@@ -76,9 +76,10 @@ setup_homebrew() {
 
 install_brew_packages() {
   local platform="$1" brewfile
-  brewfile=$'brew "mise"\nbrew "rbw"\n'
+  # Font casks install on Linux too, into ~/.local/share/fonts
+  brewfile=$'brew "mise"\nbrew "rbw"\ncask "font-maple-mono-nf"\n'
   if [[ "$platform" == macos ]]; then
-    brewfile+=$'brew "zsh"\nbrew "pinentry-mac"\ncask "kitty"\ncask "font-fira-code"\n'
+    brewfile+=$'brew "zsh"\nbrew "pinentry-mac"\ncask "kitty"\n'
   fi
 
   log_info "Installing Homebrew packages..."
