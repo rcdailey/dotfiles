@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import unittest
-from unittest import mock
 
 from click.testing import CliRunner
+from fake_linear import FakeLinear
 
 from linear_cli.project import cli
 
@@ -34,16 +34,14 @@ PROJECT = {
 }
 
 
-def fake_execute(query: str, variables: dict | None = None) -> dict:
-    return {"q0": {"nodes": [PROJECT]}}
+class Linear(FakeLinear):
+    def field_projects(self, **_: object) -> dict:
+        return {"nodes": [PROJECT]}
 
 
 class ProjectViewTest(unittest.TestCase):
     def setUp(self) -> None:
-        for target in ("linear_cli.project.execute", "linear_cli._resolve.execute"):
-            patcher = mock.patch(target, fake_execute)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        Linear().install(self)
         self.runner = CliRunner()
 
     def view(self, *args: str) -> str:

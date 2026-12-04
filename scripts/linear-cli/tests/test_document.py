@@ -8,43 +8,38 @@ from pathlib import Path
 from unittest import mock
 
 from click.testing import CliRunner
+from fake_linear import FakeLinear
 
 from linear_cli import document, issue
 
 DOC_ID = "9afb88a9-8054-4082-bf28-532fc7af3217"
 
 
-class FakeLinear:
-    """Stands in for the Linear API so tests observe the mutations the CLI sends.
-
-    Like Linear, a content update leaves the document's `updatedAt` unchanged.
-    """
+class Linear(FakeLinear):
+    """Holds one issue with one document. Like Linear, a content update keeps `updatedAt`."""
 
     def __init__(self) -> None:
+        super().__init__()
         self.title = "Spec"
         self.content = "## Goal\n\nOld body."
         self.trashed = False
-        self.mutations: list[tuple[str, dict]] = []
 
-    def execute(self, query: str, variables: dict | None = None) -> dict:
-        variables = variables or {}
-        if "documentCreate" in query:
-            self.mutations.append(("create", variables["input"]))
-            doc = {"id": DOC_ID, "title": variables["input"]["title"], "url": "https://x"}
-            return {"documentCreate": {"success": True, "document": doc}}
-        if "documentUpdate" in query:
-            self.mutations.append(("update", variables["input"]))
-            self.title = variables["input"]["title"]
-            self.content = variables["input"]["content"]
-            return {"documentUpdate": {"success": True, "document": {"id": DOC_ID}}}
-        if "query Documents(" in query:
-            return {"documents": {"nodes": [self._document()]}}
-        if "query Document(" in query:
-            return {"document": self._document()}
-        if "withComments" in variables:
-            return {"issue": self._issue()}
-        # Batched lookups alias the issue as q0.
-        return {"q0": {"id": "issue-uuid"}}
+    def field_documentCreate(self, input: dict) -> dict:
+        doc = {"id": DOC_ID, "title": input["title"], "url": "https://x"}
+        return {"success": True, "document": doc}
+
+    def field_documentUpdate(self, id: str, input: dict) -> dict:
+        self.title, self.content = input["title"], input["content"]
+        return {"success": True, "document": {"id": DOC_ID}}
+
+    def field_documents(self, **_: object) -> dict:
+        return {"nodes": [self._document()]}
+
+    def field_document(self, id: str) -> dict:
+        return self._document()
+
+    def field_issue(self, id: str) -> dict:
+        return self._issue()
 
     def _document(self) -> dict:
         return {
@@ -79,15 +74,8 @@ class DocumentTest(unittest.TestCase):
         tempdir = mock.patch.object(tempfile, "tempdir", self.tmp.name)
         tempdir.start()
         self.addCleanup(tempdir.stop)
-        self.linear = FakeLinear()
-        for target in (
-            "linear_cli.document.execute",
-            "linear_cli.issue.execute",
-            "linear_cli._resolve.execute",
-        ):
-            patcher = mock.patch(target, self.linear.execute)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.linear = Linear()
+        self.linear.install(self)
         self.runner = CliRunner()
 
     def view(self) -> tuple[str, Path]:
@@ -111,8 +99,14 @@ class DocumentTest(unittest.TestCase):
             self.linear.mutations,
             [
                 (
-                    "create",
-                    {"issueId": "issue-uuid", "title": "Tech spec", "content": "## Goal\n\nBody."},
+                    "documentCreate",
+                    {
+                        "input": {
+                            "issueId": "issue-uuid",
+                            "title": "Tech spec",
+                            "content": "## Goal\n\nBody.",
+                        }
+                    },
                 )
             ],
         )
@@ -153,7 +147,15 @@ class DocumentTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(
             self.linear.mutations,
-            [("update", {"title": "New spec", "content": "## Goal\n\nNew body."})],
+            [
+                (
+                    "documentUpdate",
+                    {
+                        "id": DOC_ID,
+                        "input": {"title": "New spec", "content": "## Goal\n\nNew body."},
+                    },
+                )
+            ],
         )
         self.assertFalse(path.exists())
 
