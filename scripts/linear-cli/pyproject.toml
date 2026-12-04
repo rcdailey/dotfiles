@@ -2,8 +2,8 @@
 name = "linear-cli"
 version = "0.1.0"
 description = "LLM-optimized Linear project management CLI"
-requires-python = ">=3.13"
-dependencies = ["click>=8.1"]
+requires-python = ">=3.15"
+dependencies = ["click>=8.5.1"]
 
 [build-system]
 requires = ["hatchling"]
