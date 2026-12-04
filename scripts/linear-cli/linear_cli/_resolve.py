@@ -189,10 +189,13 @@ class Batch:
         alias = self.add("projectStatuses { nodes { id name } }")
 
         def get() -> str:
-            for node in self.nodes(alias):
-                if (node.get("name") or "").lower() == name.lower():
-                    return node["id"]
-            die(f"project status '{name}' not found")
+            wanted = name.lower()
+            matches = [
+                n["id"] for n in self.nodes(alias) if (n.get("name") or "").lower() == wanted
+            ]
+            if not matches:
+                die(f"project status '{name}' not found")
+            return matches[0]
 
         return get
 
@@ -249,12 +252,20 @@ class Batch:
 
         return get
 
-    def issue(self, ref: str, selection: str = "id") -> Callable[[], dict]:
+    def issue(
+        self,
+        ref: str,
+        selection: str = "id",
+        variables: dict[str, tuple[str, Any]] | None = None,
+    ) -> Callable[[], dict]:
         """Register an issue lookup by identifier or UUID; the getter returns the node.
 
-        A missing issue fails the whole request with Linear's "Entity not found" error.
+        ``variables`` declares placeholders that nested fields in ``selection`` use. A missing
+        issue fails the whole request with Linear's "Entity not found" error.
         """
-        alias = self.add(f"issue(id: $id) {{ {selection} }}", {"id": ("String!", ref)})
+        alias = self.add(
+            f"issue(id: $id) {{ {selection} }}", {"id": ("String!", ref), **(variables or {})}
+        )
 
         def get() -> dict:
             node = self.data.get(alias)

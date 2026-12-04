@@ -11,7 +11,7 @@ from typing import Any
 import click
 
 from linear_cli._click import HelpfulGroup
-from linear_cli._edit_file import check_edit_file, read_edit_file, write_edit_file
+from linear_cli._edit_file import EditFile, check_edit_file, read_edit_file, write_edit_file
 from linear_cli._errors import LinearError, die
 from linear_cli._graphql import execute, paginate
 from linear_cli._models import Comment, Issue, priority_label
@@ -70,6 +70,56 @@ class _IssueQuery:
     limit: int
 
 
+@dataclass(frozen=True)
+class _CreateOptions:
+    """CLI options of `issue create`."""
+
+    title: str
+    team_key: str
+    description: str | None
+    state_name: str | None
+    priority: int
+    assignee: str | None
+    label_names: tuple[str, ...]
+    parent_id: str | None
+    estimate: float | None
+    project_name: str | None
+    milestone_name: str | None
+    relations: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class _UpdateOptions:
+    """CLI options of `issue update`."""
+
+    title: str | None
+    description: str | None
+    edit_path: Path | None
+    state_name: str | None
+    priority: int | None
+    assignee: str | None
+    add_labels: tuple[str, ...]
+    remove_labels: tuple[str, ...]
+    estimate: str | None
+    parent_id: str | None
+    project_name: str | None
+    milestone_name: str | None
+
+    def has_single_issue_fields(self) -> bool:
+        """Return whether any option other than --project and --milestone is set."""
+        values = (
+            self.title,
+            self.description,
+            self.edit_path,
+            self.state_name,
+            self.priority,
+            self.assignee,
+            self.estimate,
+            self.parent_id,
+        )
+        return any(v is not None for v in values) or bool(self.add_labels or self.remove_labels)
+
+
 def _issue_filter(opts: _IssueQuery, batch: Batch) -> tuple[dict, list[Callable[[], Any]]]:
     """Translate CLI filters into one server-side IssueFilter.
 
@@ -77,50 +127,31 @@ def _issue_filter(opts: _IssueQuery, batch: Batch) -> tuple[dict, list[Callable[
     Existence checks ride in ``batch`` alongside it; the returned getters die with the same
     not-found errors a separate lookup would raise.
     """
-    if opts.cycle and not (opts.cycle.isdigit() or opts.cycle in ("active", "previous")):
-        die(f"unknown cycle value '{opts.cycle}'; expected 'active', 'previous', or an integer")
+    cycle = _cycle_filter(opts.cycle) if opts.cycle else None
     checks: list[Callable[[], Any]] = []
     issue_filter: dict = {}
     if opts.team_key:
         issue_filter["team"] = team_filter(opts.team_key)
         needs_active = opts.cycle in ("active", "previous")
-        team = batch.team_node(opts.team_key, "id activeCycle { number }" if needs_active else "id")
-        checks.append(team)
-        if needs_active:
-            checks.append(
-                lambda: team().get("activeCycle") or die("no active cycle found for team")
-            )
+        checks += _team_checks(opts.team_key, needs_active, batch)
     if opts.state_types:
         issue_filter["state"] = {"type": {"in": [s.lower() for s in opts.state_types]}}
-    if is_none(opts.assignee):
-        issue_filter["assignee"] = {"null": True}
-    elif opts.assignee:
-        issue_filter["assignee"] = user_filter(opts.assignee)
+    if opts.assignee:
+        issue_filter["assignee"] = (
+            {"null": True} if is_none(opts.assignee) else user_filter(opts.assignee)
+        )
     if opts.creator:
         issue_filter["creator"] = user_filter(opts.creator)
     if opts.label:
         issue_filter["labels"] = {"name": {"eq": opts.label}}
-    if opts.cycle == "active":
-        issue_filter["cycle"] = {"isActive": {"eq": True}}
-    elif opts.cycle == "previous":
-        issue_filter["cycle"] = {"isPrevious": {"eq": True}}
-    elif opts.cycle:
-        issue_filter["cycle"] = {"number": {"eq": int(opts.cycle)}}
+    if cycle:
+        issue_filter["cycle"] = cycle
     if opts.estimate_filter is not None:
-        if opts.estimate_filter.lower() == "none":
-            issue_filter["estimate"] = {"null": True}
-        else:
-            issue_filter["estimate"] = {"eq": float(opts.estimate_filter)}
+        issue_filter["estimate"] = (
+            {"null": True} if is_none(opts.estimate_filter) else {"eq": float(opts.estimate_filter)}
+        )
     if opts.project_name:
-        project = project_filter(opts.project_name)
-        issue_filter["project"] = project
-        checks.append(batch.project_id(opts.project_name))
-        if opts.milestone_name and opts.milestone_name.lower() == "none":
-            issue_filter["projectMilestone"] = {"null": True}
-        elif opts.milestone_name:
-            milestone = {"name": {"eqIgnoreCase": opts.milestone_name}}
-            issue_filter["projectMilestone"] = milestone
-            checks.append(batch.milestone(opts.milestone_name, project))
+        checks += _project_scope(opts.project_name, opts.milestone_name, issue_filter, batch)
     # Linear's DateTimeOrDuration scalar parses and validates these values server-side.
     for key, value in (
         ("createdAt", opts.created_after),
@@ -131,6 +162,40 @@ def _issue_filter(opts: _IssueQuery, batch: Batch) -> tuple[dict, list[Callable[
         if value:
             issue_filter[key] = {"gt": value}
     return issue_filter, checks
+
+
+def _cycle_filter(cycle: str) -> dict:
+    """Translate --cycle into a CycleFilter; dies on a value that is not a cycle reference."""
+    if cycle == "active":
+        return {"isActive": {"eq": True}}
+    if cycle == "previous":
+        return {"isPrevious": {"eq": True}}
+    if not cycle.isdigit():
+        die(f"unknown cycle value '{cycle}'; expected 'active', 'previous', or an integer")
+    return {"number": {"eq": int(cycle)}}
+
+
+def _team_checks(team_key: str, needs_active: bool, batch: Batch) -> list[Callable[[], Any]]:
+    """Register the team's existence check, plus its active cycle when the filter needs one."""
+    team = batch.team_node(team_key, "id activeCycle { number }" if needs_active else "id")
+    if not needs_active:
+        return [team]
+    return [team, lambda: team().get("activeCycle") or die("no active cycle found for team")]
+
+
+def _project_scope(
+    project_name: str, milestone_name: str | None, issue_filter: dict, batch: Batch
+) -> list[Callable[[], Any]]:
+    """Add project and milestone conditions to ``issue_filter``; return their existence checks."""
+    project = project_filter(project_name)
+    issue_filter["project"] = project
+    checks: list[Callable[[], Any]] = [batch.project_id(project_name)]
+    if is_none(milestone_name):
+        issue_filter["projectMilestone"] = {"null": True}
+    elif milestone_name:
+        issue_filter["projectMilestone"] = {"name": {"eqIgnoreCase": milestone_name}}
+        checks.append(batch.milestone(milestone_name, project))
+    return checks
 
 
 def _show_issues(opts: _IssueQuery, term: str | None) -> None:
@@ -342,8 +407,30 @@ def _view_one(issue_id: str, include_comments: bool) -> None:
         )
 
     issue = Issue.from_graphql(node)
-    click.echo(f"# {issue.title}")
     comment_count = len(comment_nodes) if include_comments else issue.comment_count
+    _echo_issue_header(issue, comment_count)
+    _echo_issue_body(issue)
+    if include_comments:
+        click.echo("")
+        if comment_nodes:
+            click.echo(f"comments ({len(comment_nodes)}):")
+            echo_comments([Comment.from_graphql(node) for node in comment_nodes])
+        else:
+            click.echo("no comments")
+    try:
+        path = write_edit_file(
+            node["identifier"], node["updatedAt"], node["title"], issue.description or ""
+        )
+    except OSError as exc:
+        click.echo(f"warning: edit file not written: {exc}", err=True)
+        return
+    click.echo("")
+    click.echo(f"edit file: {path}")
+
+
+def _echo_issue_header(issue: Issue, comment_count: int) -> None:
+    """Print the issue's title, status line, labels, placement, URL, and timestamps."""
+    click.echo(f"# {issue.title}")
     click.echo(
         f"{issue.identifier}  {issue.state_name} ({issue.state_type})  "
         f"[{priority_label(issue.priority)}]  "
@@ -364,6 +451,10 @@ def _view_one(issue_id: str, include_comments: bool) -> None:
         click.echo("  ".join(placement))
     click.echo(f"url: {issue.url}")
     click.echo(issue_times_text(issue))
+
+
+def _echo_issue_body(issue: Issue) -> None:
+    """Print the issue's sub-issues in work order, its documents, and its description."""
     if issue.children:
         click.echo("")
         click.echo(f"sub-issues ({len(issue.children)}, in work order):")
@@ -379,22 +470,6 @@ def _view_one(issue_id: str, include_comments: bool) -> None:
     if issue.description:
         click.echo("")
         click.echo(issue.description)
-    if include_comments:
-        click.echo("")
-        if comment_nodes:
-            click.echo(f"comments ({len(comment_nodes)}):")
-            echo_comments([Comment.from_graphql(node) for node in comment_nodes])
-        else:
-            click.echo("no comments")
-    try:
-        path = write_edit_file(
-            issue.identifier, issue.updated_at, issue.title, issue.description or ""
-        )
-    except OSError as exc:
-        click.echo(f"warning: edit file not written: {exc}", err=True)
-        return
-    click.echo("")
-    click.echo(f"edit file: {path}")
 
 
 @cli.command("history")
@@ -441,62 +516,41 @@ def history(issue_id: str) -> None:
     metavar="TYPE ISSUE",
     help="Relation from the new issue, e.g. --relation blocked-by ENG-1 (repeatable).",
 )
-def create(
-    title: str,
-    team_key: str,
-    description: str | None,
-    state_name: str | None,
-    priority: int,
-    assignee: str | None,
-    label_names: tuple[str, ...],
-    parent_id: str | None,
-    estimate: float | None,
-    project_name: str | None,
-    milestone_name: str | None,
-    relations: tuple[tuple[str, str], ...],
-) -> None:
+def create(**options: Any) -> None:
     """Create a new issue."""
+    opts = _CreateOptions(**options)
     # One lookup request resolves every name and validates relation targets, so a typo fails
     # before the issue exists.
     batch = Batch()
-    get_team = batch.team_id(team_key)
-    get_state = batch.state_id(state_name, team_filter(team_key)) if state_name else None
-    get_assignee = batch.user_id(assignee) if assignee else None
-    label_getters = [batch.label_id(name) for name in label_names]
-    get_parent = batch.issue(parent_id) if parent_id else None
-    relation_getters = [(rel_type, batch.issue(ref), ref) for rel_type, ref in relations]
-    get_project = batch.project_id(project_name) if project_name else None
-    get_milestone = (
-        batch.milestone(milestone_name, project_filter(project_name))
-        if project_name and milestone_name
-        else None
+    get_team = batch.team_id(opts.team_key)
+    get_state = (
+        batch.state_id(opts.state_name, team_filter(opts.team_key)) if opts.state_name else None
     )
-    get_scope = (
-        batch.milestone_scope(milestone_name) if milestone_name and not project_name else None
-    )
+    get_assignee = batch.user_id(opts.assignee) if opts.assignee else None
+    label_getters = [batch.label_id(name) for name in opts.label_names]
+    get_parent = batch.issue(opts.parent_id) if opts.parent_id else None
+    relation_getters = [(rel_type, batch.issue(ref), ref) for rel_type, ref in opts.relations]
+    get_placement = _register_placement(batch, opts.project_name, opts.milestone_name)
     batch.run()
 
     # The issue ID is chosen here so relations can join the creation mutation document.
     issue_id = str(uuid.uuid4())
-    input_data: dict = {"id": issue_id, "title": title, "teamId": get_team(), "priority": priority}
-    if description:
-        input_data["description"] = description
-    if get_state:
-        input_data["stateId"] = get_state()
-    if get_assignee:
-        input_data["assigneeId"] = get_assignee()
-    if label_getters:
-        input_data["labelIds"] = [get() for get in label_getters]
-    if get_parent:
-        input_data["parentId"] = get_parent()["id"]
-    if estimate is not None:
-        input_data["estimate"] = estimate
-    if get_project:
-        input_data["projectId"] = get_project()
-    if get_milestone:
-        input_data["projectMilestoneId"] = get_milestone()["id"]
-    if get_scope:
-        input_data["projectId"], input_data["projectMilestoneId"] = get_scope()
+    optional = {
+        "description": opts.description or None,
+        "stateId": get_state() if get_state else None,
+        "assigneeId": get_assignee() if get_assignee else None,
+        "labelIds": [get() for get in label_getters] or None,
+        "parentId": get_parent()["id"] if get_parent else None,
+        "estimate": opts.estimate,
+    }
+    input_data: dict = {
+        "id": issue_id,
+        "title": opts.title,
+        "teamId": get_team(),
+        "priority": opts.priority,
+        **{key: value for key, value in optional.items() if value is not None},
+        **get_placement(None),
+    }
 
     targets = [(rel_type, get()["id"], ref) for rel_type, get, ref in relation_getters]
     decls = ["$input: IssueCreateInput!"]
@@ -561,159 +615,168 @@ def create(
         "or 'none' to remove."
     ),
 )
-def update(
-    issue_ids: tuple[str, ...],
-    title: str | None,
-    description: str | None,
-    edit_path: Path | None,
-    state_name: str | None,
-    priority: int | None,
-    assignee: str | None,
-    add_labels: tuple[str, ...],
-    remove_labels: tuple[str, ...],
-    estimate: str | None,
-    parent_id: str | None,
-    project_name: str | None,
-    milestone_name: str | None,
-) -> None:
+def update(issue_ids: tuple[str, ...], **options: Any) -> None:
     """Update issues; several IDs accept only --project and --milestone."""
-    if edit_path and (title is not None or description is not None):
+    opts = _UpdateOptions(**options)
+    if opts.edit_path and (opts.title is not None or opts.description is not None):
         raise click.UsageError("--from-file cannot be combined with --title or --description")
-    if is_none(project_name) and milestone_name and not is_none(milestone_name):
-        raise click.UsageError("--milestone needs a project; it cannot combine with --project none")
-    if len(issue_ids) > 1:
-        unsupported_batch_fields = any(
-            (
-                title is not None,
-                description is not None,
-                edit_path is not None,
-                state_name is not None,
-                priority is not None,
-                assignee is not None,
-                add_labels,
-                remove_labels,
-                estimate is not None,
-                parent_id is not None,
-            )
-        )
-        if unsupported_batch_fields or not (project_name or milestone_name):
-            raise click.UsageError("multiple issues support only --project and --milestone")
-        _update_many(issue_ids, project_name, milestone_name)
+    if len(issue_ids) == 1:
+        _update_one(issue_ids[0], opts)
         return
+    if opts.has_single_issue_fields() or not (opts.project_name or opts.milestone_name):
+        raise click.UsageError("multiple issues support only --project and --milestone")
+    _update_many(issue_ids, opts.project_name, opts.milestone_name)
 
-    issue_ref = issue_ids[0]
-    edit = None
-    if edit_path:
-        try:
-            edit = read_edit_file(edit_path)
-        except (OSError, UnicodeDecodeError, ValueError) as exc:
-            die(f"{edit_path}: {exc}")
-        title, description = edit.title, edit.body
+
+def _update_one(issue_ref: str, opts: _UpdateOptions) -> None:
+    """Resolve every name in one lookup request, then apply one issue update."""
+    edit = _read_edit(opts.edit_path) if opts.edit_path else None
+    title, description = (edit.title, edit.body) if edit else (opts.title, opts.description)
     batch = Batch()
-    # State and milestone names resolve through the issue's own team and project, nested in the
-    # same lookup request, so the issue is never fetched on its own.
-    issue_fields = ["id"]
-    issue_vars: dict[str, tuple[str, Any]] = {"id": ("String!", issue_ref)}
-    if edit:
-        issue_fields.append("identifier updatedAt")
-    if state_name:
-        issue_fields.append("team { states(filter: $states) { nodes { id } } }")
-        issue_vars["states"] = ("WorkflowStateFilter", {"name": {"eqIgnoreCase": state_name}})
-    milestone_by_name = milestone_name is not None and not is_none(milestone_name)
-    if milestone_by_name and not project_name:
-        issue_fields.append(
-            "project { id projectMilestones(filter: $milestones) { nodes { id } } }"
-        )
-        issue_vars["milestones"] = (
-            "ProjectMilestoneFilter",
-            {"name": {"eqIgnoreCase": milestone_name}},
-        )
-    issue_alias = (
-        batch.add(f"issue(id: $id) {{ {' '.join(issue_fields)} }}", issue_vars)
-        if len(issue_fields) > 1
-        else None
+    get_issue = _register_issue_context(batch, issue_ref, opts, with_version=edit is not None)
+    get_assignee = (
+        batch.user_id(opts.assignee) if opts.assignee and not is_none(opts.assignee) else None
     )
-    get_assignee = batch.user_id(assignee) if assignee and not is_none(assignee) else None
-    add_getters = [batch.label_id(name) for name in add_labels]
-    remove_getters = [batch.label_id(name) for name in remove_labels]
-    get_parent = batch.issue(parent_id) if parent_id and not is_none(parent_id) else None
-    get_project = (
-        batch.project_id(project_name) if project_name and not is_none(project_name) else None
+    add_getters = [batch.label_id(name) for name in opts.add_labels]
+    remove_getters = [batch.label_id(name) for name in opts.remove_labels]
+    get_parent = (
+        batch.issue(opts.parent_id) if opts.parent_id and not is_none(opts.parent_id) else None
     )
-    get_milestone = (
-        batch.milestone(milestone_name, project_filter(project_name))
-        if get_project and milestone_by_name
-        else None
-    )
-    get_scope = (
-        batch.milestone_scope(milestone_name) if milestone_by_name and not project_name else None
-    )
+    get_placement = _register_placement(batch, opts.project_name, opts.milestone_name)
 
-    input_data: dict = {}
+    cleared = {
+        "assigneeId": is_none(opts.assignee),
+        "parentId": is_none(opts.parent_id),
+    }
+    input_data: dict = {key: None for key, clear in cleared.items() if clear}
     if title:
         input_data["title"] = title
     if description is not None:
         input_data["description"] = description
-    if priority is not None:
-        input_data["priority"] = priority
-    if is_none(assignee):
-        input_data["assigneeId"] = None
-    if estimate is not None:
-        input_data["estimate"] = _estimate_value(estimate)
-    if is_none(parent_id):
-        input_data["parentId"] = None
-    if is_none(project_name):
-        input_data["projectId"] = None
-    if is_none(milestone_name):
-        input_data["projectMilestoneId"] = None
-    if not input_data and not batch:
+    if opts.priority is not None:
+        input_data["priority"] = opts.priority
+    if opts.estimate is not None:
+        input_data["estimate"] = _estimate_value(opts.estimate)
+    if not input_data and not batch and not (opts.project_name or opts.milestone_name):
         die("no updates specified")
 
     batch.run()
-    issue_node = batch.data.get(issue_alias) or {} if issue_alias else {}
+    issue_node = get_issue() if get_issue else {}
     if edit:
-        if not issue_node:
-            die(f"issue '{issue_ref}' not found")
-        check_edit_file(
-            edit, issue_node.get("identifier"), issue_node.get("updatedAt"), "issue view"
-        )
-    if state_name:
-        states = ((issue_node.get("team") or {}).get("states") or {}).get("nodes", [])
-        if not states:
-            die(f"state '{state_name}' not found")
-        input_data["stateId"] = states[0]["id"]
+        check_edit_file(edit, issue_node["identifier"], issue_node["updatedAt"], "issue view")
+    if opts.state_name:
+        input_data["stateId"] = _issue_state_id(issue_node, opts.state_name)
     if get_assignee:
         input_data["assigneeId"] = get_assignee()
-    # Delta fields leave labels this command does not name untouched.
-    removed = [get() for get in remove_getters]
-    added = [label_id for label_id in (get() for get in add_getters) if label_id not in removed]
-    if added:
-        input_data["addedLabelIds"] = added
-    if removed:
-        input_data["removedLabelIds"] = removed
+    input_data.update(
+        _label_delta([get() for get in add_getters], [get() for get in remove_getters])
+    )
     if get_parent:
         input_data["parentId"] = get_parent()["id"]
-    if get_project:
-        input_data["projectId"] = get_project()
-    if get_milestone:
-        input_data["projectMilestoneId"] = get_milestone()["id"]
-    if get_scope:
-        project = issue_node.get("project")
-        if project:
-            milestones = (project.get("projectMilestones") or {}).get("nodes", [])
-            if not milestones:
-                die(f"milestone '{milestone_name}' not found in project")
-            input_data["projectMilestoneId"] = milestones[0]["id"]
-        else:
-            input_data["projectId"], input_data["projectMilestoneId"] = get_scope()
+    input_data.update(get_placement(issue_node.get("project")))
 
     try:
         issue = _update_issue(issue_ref, input_data)
     except LinearError as exc:
         die(str(exc))
-    if edit_path:
-        edit_path.unlink(missing_ok=True)
+    if opts.edit_path:
+        opts.edit_path.unlink(missing_ok=True)
     click.echo(f"updated {issue.get('identifier')}  {issue.get('title')}")
+
+
+def _read_edit(path: Path) -> EditFile:
+    """Parse an edit file; dies naming the file and the first problem found."""
+    try:
+        return read_edit_file(path)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        die(f"{path}: {exc}")
+
+
+def _register_issue_context(
+    batch: Batch, issue_ref: str, opts: _UpdateOptions, *, with_version: bool
+) -> Callable[[], dict] | None:
+    """Register the issue fields an update needs, or nothing when it needs none.
+
+    State and milestone names resolve through the issue's own team and project, nested in the
+    same lookup request, so the issue is never fetched on its own.
+    """
+    fields = []
+    variables: dict[str, tuple[str, Any]] = {}
+    if with_version:
+        fields.append("identifier updatedAt")
+    if opts.state_name:
+        fields.append("team { states(filter: $states) { nodes { id } } }")
+        variables["states"] = ("WorkflowStateFilter", {"name": {"eqIgnoreCase": opts.state_name}})
+    if opts.milestone_name and not is_none(opts.milestone_name) and not opts.project_name:
+        fields.append("project { id projectMilestones(filter: $milestones) { nodes { id } } }")
+        variables["milestones"] = (
+            "ProjectMilestoneFilter",
+            {"name": {"eqIgnoreCase": opts.milestone_name}},
+        )
+    if not fields:
+        return None
+    return batch.issue(issue_ref, " ".join(["id", *fields]), variables)
+
+
+def _issue_state_id(issue_node: dict, state_name: str) -> str:
+    """Return the state matched within the issue's team; dies when the team has no such state."""
+    states = ((issue_node.get("team") or {}).get("states") or {}).get("nodes", [])
+    if not states:
+        die(f"state '{state_name}' not found")
+    return states[0]["id"]
+
+
+def _label_delta(added: list[str], removed: list[str]) -> dict:
+    """Return label delta fields; they leave labels the command does not name untouched."""
+    delta: dict = {}
+    if kept := [label_id for label_id in added if label_id not in removed]:
+        delta["addedLabelIds"] = kept
+    if removed:
+        delta["removedLabelIds"] = removed
+    return delta
+
+
+def _register_placement(
+    batch: Batch, project_ref: str | None, milestone_ref: str | None
+) -> Callable[[dict | None], dict]:
+    """Register --project and --milestone lookups; the getter returns the input fields they set.
+
+    'none' clears a field. A milestone name resolves within --project when given, else within
+    the issue's own project (``own_project``: the issue's ``project`` node with milestones
+    matching the name), else across the workspace, where it must be unique and also sets the
+    project.
+    """
+    clear_project, clear_milestone = is_none(project_ref), is_none(milestone_ref)
+    project_name = None if clear_project else project_ref
+    milestone_name = None if clear_milestone else milestone_ref
+    if clear_project and milestone_name:
+        raise click.UsageError("--milestone needs a project; it cannot combine with --project none")
+    get_project = batch.project_id(project_name) if project_name else None
+    get_milestone = (
+        batch.milestone(milestone_name, project_filter(project_name))
+        if project_name and milestone_name
+        else None
+    )
+    get_scope = (
+        batch.milestone_scope(milestone_name) if milestone_name and not project_name else None
+    )
+
+    def get(own_project: dict | None) -> dict:
+        fields: dict = {}
+        if clear_project or get_project:
+            fields["projectId"] = get_project() if get_project else None
+        if clear_milestone or get_milestone:
+            fields["projectMilestoneId"] = get_milestone()["id"] if get_milestone else None
+        if get_scope and own_project:
+            milestones = (own_project.get("projectMilestones") or {}).get("nodes", [])
+            if not milestones:
+                die(f"milestone '{milestone_name}' not found in project")
+            fields["projectMilestoneId"] = milestones[0]["id"]
+        elif get_scope:
+            fields["projectId"], fields["projectMilestoneId"] = get_scope()
+        return fields
+
+    return get
 
 
 @cli.command("order")
@@ -728,7 +791,7 @@ def update(
 )
 def order(issue_ids: tuple[str, ...], sub_issues: bool) -> None:
     """Put issues in work order, first to last; moves only issues out of sequence."""
-    if len(issue_ids) < 2:
+    if len(issue_ids) < _MIN_ORDERED:
         raise click.UsageError("name at least two issues, first to last")
     field = "subIssueSortOrder" if sub_issues else "sortOrder"
     nodes = _order_nodes(issue_ids, field)
@@ -737,7 +800,9 @@ def order(issue_ids: tuple[str, ...], sub_issues: bool) -> None:
         die(f"each issue may appear once: {' '.join(identifiers)}")
     parents = [(node.get("parent") or {}).get("identifier") for node in nodes]
     if sub_issues and (None in parents or len(set(parents)) > 1):
-        listing = ", ".join(f"{i} -> {p or 'none'}" for i, p in zip(identifiers, parents))
+        listing = ", ".join(
+            f"{i} -> {p or 'none'}" for i, p in zip(identifiers, parents, strict=True)
+        )
         die(f"--sub-issues needs issues with one shared parent; parents: {listing}")
     scope = f" under {parents[0]}" if sub_issues else ""
 
@@ -772,6 +837,7 @@ def order(issue_ids: tuple[str, ...], sub_issues: bool) -> None:
 
 # Each attempt reads positions and writes the moves; a final read must confirm the order.
 _ORDER_ATTEMPTS = 3
+_MIN_ORDERED = 2
 
 
 def _order_nodes(issue_refs: tuple[str, ...], field: str) -> list[dict]:
@@ -821,11 +887,13 @@ def _work_order_moves(positions: list[float | None]) -> dict[int, float]:
     run = [0] * count
     successor: list[int | None] = [None] * count
     for i in reversed(range(count)):
-        if positions[i] is None:
+        start_position = positions[i]
+        if start_position is None:
             continue
         run[i] = 1
         for j in range(i + 1, count):
-            if positions[j] is not None and positions[j] > positions[i] and run[j] + 1 >= run[i]:
+            position = positions[j]
+            if position is not None and position > start_position and run[j] + 1 >= run[i]:
                 run[i], successor[i] = run[j] + 1, j
     kept: set[int] = set()
     start = max(range(count), key=lambda i: (run[i], i))
@@ -856,7 +924,7 @@ def _work_order_moves(positions: list[float | None]) -> dict[int, float]:
             values = [high - _ORDER_STEP * (size - n) for n in range(size)]
         else:
             values = [_ORDER_STEP * n for n in range(size)]
-        moves.update(zip(range(index, end), values))
+        moves.update(zip(range(index, end), values, strict=True))
         index = end
     return moves
 
@@ -868,7 +936,9 @@ def _estimate_value(raw: str) -> float | None:
     try:
         return float(raw)
     except ValueError:
-        raise click.BadParameter(f"'{raw}' is not a number or 'none'", param_hint="--estimate")
+        raise click.BadParameter(
+            f"'{raw}' is not a number or 'none'", param_hint="--estimate"
+        ) from None
 
 
 def _update_issue(issue_ref: str, input_data: dict) -> dict:
@@ -891,30 +961,9 @@ def _update_many(
     each failure is reported separately.
     """
     batch = Batch()
-    milestone_by_name = milestone_name is not None and not is_none(milestone_name)
-    get_project = (
-        batch.project_id(project_name) if project_name and not is_none(project_name) else None
-    )
-    get_milestone = (
-        batch.milestone(milestone_name, project_filter(project_name))
-        if get_project and milestone_by_name
-        else None
-    )
-    get_scope = (
-        batch.milestone_scope(milestone_name) if milestone_by_name and not project_name else None
-    )
+    get_placement = _register_placement(batch, project_name, milestone_name)
     batch.run()
-    update_input: dict = {}
-    if is_none(project_name):
-        update_input["projectId"] = None
-    if is_none(milestone_name):
-        update_input["projectMilestoneId"] = None
-    if get_project:
-        update_input["projectId"] = get_project()
-    if get_milestone:
-        update_input["projectMilestoneId"] = get_milestone()["id"]
-    if get_scope:
-        update_input["projectId"], update_input["projectMilestoneId"] = get_scope()
+    update_input = get_placement(None)
 
     decls = ["$input: IssueUpdateInput!"]
     fields = []

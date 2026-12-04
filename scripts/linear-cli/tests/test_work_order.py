@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from click.testing import CliRunner
+
 from linear_cli import issue, milestone
 
 _ALIAS_RE = re.compile(r"(q\d+): issue\(")
@@ -189,6 +190,7 @@ class WorkOrderViewTest(unittest.TestCase):
             "id": "uuid-ENG-100",
             "identifier": "ENG-100",
             "title": "Parent",
+            "updatedAt": "2026-11-29T19:00:00.000Z",
             "children": {
                 "nodes": [
                     _summary("ENG-1", "unstarted", subIssueSortOrder=3.0),

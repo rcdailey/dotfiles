@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from click.testing import CliRunner
+
 from linear_cli import document, issue
 
 DOC_ID = "9afb88a9-8054-4082-bf28-532fc7af3217"

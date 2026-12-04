@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import shlex
+from dataclasses import dataclass
+from typing import Any
 
 import click
 
@@ -235,6 +237,18 @@ def create_project(
     click.echo(project.get("url"))
 
 
+@dataclass(frozen=True)
+class _ProjectUpdateOptions:
+    """CLI options of `project update`."""
+
+    name: str | None
+    description: str | None
+    state_name: str | None
+    start_date: str | None
+    target_date: str | None
+    lead: str | None
+
+
 @cli.command("update")
 @click.argument("id_or_name")
 @click.option("--name", default=None, help="New project name.")
@@ -245,34 +259,27 @@ def create_project(
 @click.option(
     "--lead", default=None, help="Lead: user name, email, UUID, or 'me'; or 'none' to clear."
 )
-def update_project(
-    id_or_name: str,
-    name: str | None,
-    description: str | None,
-    state_name: str | None,
-    start_date: str | None,
-    target_date: str | None,
-    lead: str | None,
-) -> None:
+def update_project(id_or_name: str, **options: Any) -> None:
     """Update a project by ID or name."""
+    opts = _ProjectUpdateOptions(**options)
     input_data: dict = {}
-    if name:
-        input_data["name"] = name
-    if description is not None:
-        input_data["description"] = description
-    for key, value in (("startDate", start_date), ("targetDate", target_date)):
+    if opts.name:
+        input_data["name"] = opts.name
+    if opts.description is not None:
+        input_data["description"] = opts.description
+    for key, value in (("startDate", opts.start_date), ("targetDate", opts.target_date)):
         if value is not None:
             input_data[key] = None if is_none(value) else value
-    if is_none(lead):
+    if is_none(opts.lead):
         input_data["leadId"] = None
-    lead_by_name = lead is not None and not is_none(lead)
-    if not input_data and not state_name and not lead_by_name:
+    lead_by_name = opts.lead is not None and not is_none(opts.lead)
+    if not input_data and not opts.state_name and not lead_by_name:
         die("no updates specified")
 
     batch = Batch()
     get_project = None if is_uuid(id_or_name) else batch.project_id(id_or_name)
-    get_status = batch.project_status_id(state_name) if state_name else None
-    get_lead = batch.user_id(lead) if lead_by_name else None
+    get_status = batch.project_status_id(opts.state_name) if opts.state_name else None
+    get_lead = batch.user_id(opts.lead) if opts.lead and lead_by_name else None
     batch.run()
     project_id = get_project() if get_project else id_or_name
     if get_status:

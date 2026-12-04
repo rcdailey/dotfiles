@@ -36,7 +36,7 @@ def cli(query: str, variables: tuple[str, ...]) -> None:
         key, raw = v.split("=", 1)
         try:
             parsed_vars[key] = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except json.JSONDecodeError, ValueError:
             parsed_vars[key] = raw
 
     if query == "-":

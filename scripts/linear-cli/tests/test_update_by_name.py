@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import re
 import unittest
+from typing import Any
 from unittest import mock
 
 from click.testing import CliRunner
+
 from linear_cli import issue, milestone, project
 
 PROJECT_ID = "11111111-2222-3333-4444-555555555555"
@@ -19,7 +21,7 @@ USERS = [
     {"id": "user-sam-a", "name": "Sam", "email": "sam.a@example.com"},
     {"id": "user-sam-b", "name": "Sam", "email": "sam.b@example.com"},
 ]
-MILESTONE = {
+MILESTONE: dict[str, Any] = {
     "id": "ms-hardening",
     "name": "Hardening",
     "issues": {
@@ -27,7 +29,7 @@ MILESTONE = {
         "nodes": [{"identifier": "ENG-1", "state": {"name": "Done"}}],
     },
 }
-EMPTY_MILESTONE = {"id": "ms-empty", "name": "Empty", "issues": {"nodes": []}}
+EMPTY_MILESTONE: dict[str, Any] = {"id": "ms-empty", "name": "Empty", "issues": {"nodes": []}}
 _ALIAS_RE = re.compile(r"(q\d+): (\w+)")
 
 
@@ -104,8 +106,20 @@ class UpdateByNameTest(unittest.TestCase):
     def test_issue_update_none_clears_fields(self) -> None:
         self.run_ok(
             issue.cli,
-            ["update", "ENG-1", "--assignee", "none", "--estimate", "none", "--parent", "none"]
-            + ["--project", "none", "--milestone", "none"],
+            [
+                "update",
+                "ENG-1",
+                "--assignee",
+                "none",
+                "--estimate",
+                "none",
+                "--parent",
+                "none",
+                "--project",
+                "none",
+                "--milestone",
+                "none",
+            ],
         )
         cleared = {
             "assigneeId": None,
@@ -148,8 +162,16 @@ class UpdateByNameTest(unittest.TestCase):
     def test_milestone_update_by_name(self) -> None:
         self.run_ok(
             milestone.cli,
-            ["update", "hardening", "--project", "LTI", "--target-date", "2026-12-01"]
-            + ["--description", "none"],
+            [
+                "update",
+                "hardening",
+                "--project",
+                "LTI",
+                "--target-date",
+                "2026-12-01",
+                "--description",
+                "none",
+            ],
         )
         self.assertEqual(
             self.linear.mutations,
@@ -181,8 +203,16 @@ class UpdateByNameTest(unittest.TestCase):
     def test_project_update_sets_and_clears_dates_and_lead(self) -> None:
         self.run_ok(
             project.cli,
-            ["update", PROJECT_ID, "--start-date", "2026-01-05", "--target-date", "none"]
-            + ["--lead", "robert@example.com"],
+            [
+                "update",
+                PROJECT_ID,
+                "--start-date",
+                "2026-01-05",
+                "--target-date",
+                "none",
+                "--lead",
+                "robert@example.com",
+            ],
         )
         self.assertEqual(
             self.linear.mutations,

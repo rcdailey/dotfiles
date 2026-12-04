@@ -320,8 +320,8 @@ class Milestone:
 class Document:
     """Linear document."""
 
-    id: str | None
-    title: str | None
+    id: str
+    title: str
     content: str | None
     updated_at: str | None
     project_name: str | None
@@ -337,8 +337,8 @@ class Document:
         creator = data.get("creator") or {}
         issue = data.get("issue") or {}
         return cls(
-            id=data.get("id"),
-            title=data.get("title"),
+            id=data["id"],
+            title=data["title"],
             content=data.get("content"),
             updated_at=data.get("updatedAt"),
             project_name=project.get("name"),
