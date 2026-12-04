@@ -13,10 +13,11 @@ import click
 from linear_cli._click import HelpfulGroup
 from linear_cli._edit_file import EditFile, check_edit_file, read_edit_file, write_edit_file
 from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute, paginate
+from linear_cli._graphql import execute, nested_nodes, paginate
 from linear_cli._models import Comment, Issue, priority_label
 from linear_cli._queries import (
     COMMENTS_QUERY,
+    ISSUE_CHILD_FIELDS,
     ISSUE_CONNECTION,
     ISSUE_HISTORY_QUERY,
     ISSUE_QUERY,
@@ -405,6 +406,7 @@ def _view_one(issue_id: str, include_comments: bool) -> None:
             ["issue", "comments"],
             first_page=node.get("commentThread") or {},
         )
+    node["children"] = {"nodes": nested_nodes(node, "issue.children", ISSUE_CHILD_FIELDS)}
 
     issue = Issue.from_graphql(node)
     comment_count = len(comment_nodes) if include_comments else issue.comment_count

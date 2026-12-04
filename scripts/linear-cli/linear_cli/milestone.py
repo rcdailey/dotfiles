@@ -8,7 +8,7 @@ import click
 
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute, paginate
+from linear_cli._graphql import PAGE_INFO, execute, nested_nodes, paginate
 from linear_cli._models import Issue, Milestone
 from linear_cli._queries import (
     ISSUE_CONNECTION,
@@ -35,10 +35,14 @@ def list_milestones(project: str) -> None:
     """List milestones for a project."""
     batch = Batch()
     get_project = batch.project_node(
-        project, f"projectMilestones {{ nodes {{ {MILESTONE_FIELDS} }} }}"
+        project, f"id projectMilestones {{ {PAGE_INFO} nodes {{ {MILESTONE_FIELDS} }} }}"
     )
     batch.run()
-    nodes = (get_project().get("projectMilestones") or {}).get("nodes", [])
+    node = get_project()
+    try:
+        nodes = nested_nodes(node, "project.projectMilestones", MILESTONE_FIELDS)
+    except LinearError as exc:
+        die(str(exc))
     if not nodes:
         click.echo("no milestones found")
         return

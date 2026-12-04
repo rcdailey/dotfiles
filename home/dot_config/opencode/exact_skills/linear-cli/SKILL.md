@@ -165,6 +165,10 @@ links (PRDs, designs), content, and the 3 most recent project updates.
 
 To find issues by keyword, use `issue search`; do not pipe `issue list` into a text search.
 
+Lists of workspace settings, milestones, and sub-issues are always complete. `document list` and
+`project-update list` stop at `--limit` (default 50); a `+more:` line means more exist, so rerun
+with the `--limit` it prints.
+
 ## Raw API access
 
 Use `linear api` (JSON output) only when `linear --help` shows no command for the data. Pass `-` as

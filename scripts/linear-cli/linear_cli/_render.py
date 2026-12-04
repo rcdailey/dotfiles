@@ -29,6 +29,11 @@ def sort_issues(issues: list[Issue]) -> list[Issue]:
     return open_issues + closed
 
 
+def echo_more(limit: int) -> None:
+    """Say that a list stopped at ``limit`` items and more exist; Linear gives no total count."""
+    click.echo(f"+more: rerun with --limit {limit * 2}")
+
+
 def estimate_text(estimate: float | None) -> str:
     """Format an issue estimate."""
     if estimate is None:

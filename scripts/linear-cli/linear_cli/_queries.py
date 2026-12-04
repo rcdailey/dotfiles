@@ -15,13 +15,10 @@ query {
 """
 
 TEAMS_QUERY = """
-query {
-  teams {
-    nodes {
-      id
-      key
-      name
-    }
+query Teams($first: Int, $after: String) {
+  teams(first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id key name }
   }
 }
 """
@@ -30,7 +27,14 @@ USER_FIELDS = "id name displayName email active"
 
 STATE_FIELDS = "id name type color position"
 
-STATES_QUERY = f"query States {{ workflowStates {{ nodes {{ {STATE_FIELDS} }} }} }}"
+STATES_QUERY = f"""
+query States($first: Int, $after: String) {{
+  workflowStates(first: $first, after: $after) {{
+    pageInfo {{ hasNextPage endCursor }}
+    nodes {{ {STATE_FIELDS} }}
+  }}
+}}
+"""
 
 LABELS_QUERY = """
 query Labels($filter: IssueLabelFilter, $first: Int, $after: String) {
@@ -54,13 +58,10 @@ query Labels($filter: IssueLabelFilter, $first: Int, $after: String) {
 """
 
 LABEL_GROUPS_QUERY = """
-query LabelGroups($filter: IssueLabelFilter) {
-  issueLabels(filter: $filter) {
-    nodes {
-      id
-      name
-      color
-    }
+query LabelGroups($filter: IssueLabelFilter, $first: Int, $after: String) {
+  issueLabels(filter: $filter, first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { name }
   }
 }
 """
@@ -118,6 +119,12 @@ COMMENT_FIELDS = """
         syncedWith { service }
 """
 
+ISSUE_CHILD_FIELDS = """
+        identifier title subIssueSortOrder state { name } priority assignee { name }
+        labels { nodes { name } } estimate createdAt startedAt completedAt updatedAt
+        documents { nodes { id } }
+"""
+
 # $withComments embeds the first page of full comments under the "commentThread" alias; without
 # it, the plain "comments" field carries only IDs for the count.
 ISSUE_QUERY = """
@@ -165,21 +172,8 @@ query Issue($id: String!, $withComments: Boolean!) {
       title
     }
     children {
-      nodes {
-        identifier
-        title
-        subIssueSortOrder
-        state { name }
-        priority
-        assignee { name }
-        labels { nodes { name } }
-        estimate
-        createdAt
-        startedAt
-        completedAt
-        updatedAt
-        documents { nodes { id } }
-      }
+      pageInfo { hasNextPage endCursor }
+      nodes { ISSUE_CHILD_FIELDS }
     }
     documents {
       nodes { id title }
@@ -193,7 +187,7 @@ query Issue($id: String!, $withComments: Boolean!) {
     }
   }
 }
-""".replace("COMMENT_FIELDS", COMMENT_FIELDS)
+""".replace("COMMENT_FIELDS", COMMENT_FIELDS).replace("ISSUE_CHILD_FIELDS", ISSUE_CHILD_FIELDS)
 
 ISSUE_UPDATE_MUTATION = """
 mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
@@ -442,56 +436,31 @@ PROJECT_ISSUE_CONNECTION = """
     }
 """
 
-# Selection for `project view`, embedded in a by-name or by-UUID projects lookup.
-PROJECT_FIELDS = """
-    id
-    name
-    url
-    description
-    content
-    state
-    startDate
-    targetDate
-    externalLinks {
-      nodes {
-        label
-        url
-      }
-    }
-    members {
-      nodes {
-        name
-      }
-    }
-    teams {
-      nodes {
-        key
-        name
-        states {
-          nodes {
-            name
-            type
-            position
-          }
-        }
-      }
-    }
-    issues(first: 250) { PROJECT_ISSUE_CONNECTION }
-    projectMilestones {
-      nodes {
-        id
-        name
-        targetDate
-        status
-        progress
-      }
-    }
-    projectUpdates(first: 3, orderBy: createdAt) {
-      nodes { PROJECT_UPDATE_FIELDS }
-    }
-""".replace("PROJECT_UPDATE_FIELDS", PROJECT_UPDATE_FIELDS).replace(
-    "PROJECT_ISSUE_CONNECTION", PROJECT_ISSUE_CONNECTION
-)
+PROJECT_MILESTONE_FIELDS = "id name targetDate status progress"
+TEAM_STATE_FIELDS = "name type position"
+
+# Selection for `project view`, embedded in a by-name or by-UUID projects lookup. Teams,
+# milestones, and team states select pageInfo so the view can fetch any pages after the first.
+# Linear's complexity score multiplies nested page sizes, so the first page of teams stays
+# small: the default 50 teams times 50 states pushed the query past Linear's limit.
+PROJECT_FIELDS = f"""
+    id name url description content state startDate targetDate
+    externalLinks {{ nodes {{ label url }} }}
+    members {{ nodes {{ name }} }}
+    teams(first: 5) {{
+      pageInfo {{ hasNextPage endCursor }}
+      nodes {{
+        id key name
+        states {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {TEAM_STATE_FIELDS} }} }}
+      }}
+    }}
+    issues(first: 250) {{ {PROJECT_ISSUE_CONNECTION} }}
+    projectMilestones {{
+      pageInfo {{ hasNextPage endCursor }}
+      nodes {{ {PROJECT_MILESTONE_FIELDS} }}
+    }}
+    projectUpdates(first: 3, orderBy: createdAt) {{ nodes {{ {PROJECT_UPDATE_FIELDS} }} }}
+"""
 
 # Continues the project's issue pages after the first page embedded in PROJECT_FIELDS.
 PROJECT_ISSUES_QUERY = f"""
@@ -551,6 +520,15 @@ query ProjectUpdatesAll($first: Int, $after: String) {
 """
 
 DOCUMENT_LIST_FIELDS = "id title project { name } issue { identifier }"
+
+DOCUMENTS_QUERY = f"""
+query Documents($filter: DocumentFilter, $first: Int, $after: String) {{
+  documents(filter: $filter, first: $first, after: $after) {{
+    pageInfo {{ hasNextPage endCursor }}
+    nodes {{ {DOCUMENT_LIST_FIELDS} }}
+  }}
+}}
+"""
 
 PROJECT_UPDATE_CREATE_MUTATION = """
 mutation ProjectUpdateCreate($input: ProjectUpdateCreateInput!) {

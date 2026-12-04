@@ -10,14 +10,16 @@ import click
 
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute, paginate
+from linear_cli._graphql import execute, nested_nodes, paginate
 from linear_cli._models import Issue, Project, ProjectUpdate
 from linear_cli._queries import (
     PROJECT_CREATE_MUTATION,
     PROJECT_FIELDS,
     PROJECT_ISSUES_QUERY,
+    PROJECT_MILESTONE_FIELDS,
     PROJECT_UPDATE_MUTATION,
     PROJECTS_QUERY,
+    TEAM_STATE_FIELDS,
 )
 from linear_cli._render import (
     documents_text,
@@ -156,7 +158,43 @@ def view_project(id_or_name: str, full: bool, show_all: bool) -> None:
     batch = Batch()
     get_project = batch.project_node(id_or_name, PROJECT_FIELDS)
     batch.run()
-    proj = Project.from_graphql(get_project())
+    node = get_project()
+    try:
+        proj = _with_all_pages(Project.from_graphql(node), node)
+    except LinearError as exc:
+        die(str(exc))
+    _echo_project_details(proj)
+    try:
+        issue_nodes = paginate(
+            PROJECT_ISSUES_QUERY,
+            {"id": proj.id, "first": _ISSUE_PAGE},
+            ["project", "issues"],
+            first_page=proj.issues_page,
+        )
+    except LinearError as exc:
+        die(str(exc))
+    _echo_milestone_groups(proj, issue_nodes, show_all)
+    if proj.project_updates:
+        click.echo("")
+        click.echo(f"recent updates ({len(proj.project_updates)}):")
+        for update_node in proj.project_updates:
+            echo_project_update(ProjectUpdate.from_graphql(update_node), full=full, indent="  ")
+
+
+def _with_all_pages(proj: Project, node: dict) -> Project:
+    """Replace the first pages of the project's teams, milestones, and team states with every item.
+
+    Teams past the first page arrive without states, so their states are fetched per team.
+    """
+    proj.milestones = nested_nodes(node, "project.projectMilestones", PROJECT_MILESTONE_FIELDS)
+    proj.teams = nested_nodes(node, "project.teams", "id key name")
+    for team in proj.teams:
+        team["states"] = {"nodes": nested_nodes(team, "team.states", TEAM_STATE_FIELDS)}
+    return proj
+
+
+def _echo_project_details(proj: Project) -> None:
+    """Print the project's fields, links, content, and teams with their workflow states."""
     click.echo(f"name:        {proj.name}")
     click.echo(f"id:          {proj.id}")
     click.echo(f"url:         {proj.url}")
@@ -181,21 +219,6 @@ def view_project(id_or_name: str, full: bool, show_all: bool) -> None:
             states = (team.get("states") or {}).get("nodes", [])
             for s in sorted(states, key=lambda s: (s.get("type", ""), s.get("position", 0))):
                 click.echo(f"    {s.get('type', ''):12}  {s.get('name', '')}")
-    try:
-        issue_nodes = paginate(
-            PROJECT_ISSUES_QUERY,
-            {"id": proj.id, "first": _ISSUE_PAGE},
-            ["project", "issues"],
-            first_page=proj.issues_page,
-        )
-    except LinearError as exc:
-        die(str(exc))
-    _echo_milestone_groups(proj, issue_nodes, show_all)
-    if proj.project_updates:
-        click.echo("")
-        click.echo(f"recent updates ({len(proj.project_updates)}):")
-        for update_node in proj.project_updates:
-            echo_project_update(ProjectUpdate.from_graphql(update_node), full=full, indent="  ")
 
 
 @cli.command("create")
