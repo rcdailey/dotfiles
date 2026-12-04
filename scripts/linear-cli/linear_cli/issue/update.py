@@ -13,10 +13,15 @@ import click
 from linear_cli._edit_file import check_edit_file, read_edit_file
 from linear_cli._errors import LinearError
 from linear_cli._graphql import mutate
-from linear_cli._queries import ISSUE_UPDATE_MUTATION
 from linear_cli._resolve import Batch, is_none
 from linear_cli.issue._options import USER_HELP, estimate_value
 from linear_cli.issue._placement import register_placement
+
+_UPDATE_MUTATION = """
+mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
+  issueUpdate(id: $id, input: $input) { success issue { identifier title } }
+}
+"""
 
 
 @dataclass(frozen=True)
@@ -201,7 +206,7 @@ def _label_delta(added: list[str], removed: list[str]) -> dict:
 def _update_issue(issue_ref: str, input_data: dict) -> dict:
     """Apply one issue update and return the updated issue node."""
     variables = {"id": issue_ref, "input": input_data}
-    result = mutate(ISSUE_UPDATE_MUTATION, variables, "issueUpdate", "issue update failed")
+    result = mutate(_UPDATE_MUTATION, variables, "issueUpdate", "issue update failed")
     return result.get("issue") or {}
 
 

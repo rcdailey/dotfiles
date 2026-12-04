@@ -7,15 +7,23 @@ import click
 from linear_cli._click import HelpfulGroup
 from linear_cli._graphql import MAX_PAGE, PAGE_INFO, mutate, nested_nodes, paginate_limited
 from linear_cli._models import ProjectUpdate
-from linear_cli._queries import (
-    PROJECT_UPDATE_CREATE_MUTATION,
-    PROJECT_UPDATE_FIELDS,
-    PROJECT_UPDATES_ALL_QUERY,
-)
+from linear_cli._queries import PROJECT_UPDATE_FIELDS
 from linear_cli._render import echo_more, echo_project_update
 from linear_cli._resolve import Batch, resolve_project_id
 
 _HEALTH_CHOICES = ["onTrack", "atRisk", "offTrack"]
+_ALL_QUERY = f"""
+query ProjectUpdatesAll($first: Int, $after: String) {{
+  projectUpdates(first: $first, after: $after, orderBy: createdAt) {{
+    {PAGE_INFO} nodes {{ {PROJECT_UPDATE_FIELDS} project {{ name }} }}
+  }}
+}}
+"""
+_CREATE_MUTATION = """
+mutation ProjectUpdateCreate($input: ProjectUpdateCreateInput!) {
+  projectUpdateCreate(input: $input) { success projectUpdate { id health url } }
+}
+"""
 
 
 @click.group("project-update", cls=HelpfulGroup)
@@ -32,9 +40,7 @@ def cli() -> None:
 def list_updates(project_id_or_name: str | None, full: bool, limit: int) -> None:
     """List project updates. Omit project to list all recent workspace updates."""
     if project_id_or_name is None:
-        nodes, more = paginate_limited(
-            PROJECT_UPDATES_ALL_QUERY, {"first": MAX_PAGE}, ["projectUpdates"], limit
-        )
+        nodes, more = paginate_limited(_ALL_QUERY, {"first": MAX_PAGE}, ["projectUpdates"], limit)
     else:
         nodes, more = _project_updates(project_id_or_name, limit)
     if not nodes:
@@ -81,7 +87,7 @@ def add_update(project_id_or_name: str, body: str, health: str) -> None:
     """Create a project update."""
     project_id = resolve_project_id(project_id_or_name)
     result = mutate(
-        PROJECT_UPDATE_CREATE_MUTATION,
+        _CREATE_MUTATION,
         {"input": {"projectId": project_id, "body": body, "health": health}},
         "projectUpdateCreate",
         "project update creation failed",
