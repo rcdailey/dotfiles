@@ -309,6 +309,7 @@ query IssueRelations($id: String!) {
         id
         type
         relatedIssue {
+          id
           identifier
           title
         }
@@ -549,23 +550,7 @@ query ProjectUpdatesAll($first: Int, $after: String) {
 }
 """
 
-DOCUMENTS_QUERY = """
-query Documents($filter: DocumentFilter) {
-  documents(first: 50, filter: $filter) {
-    nodes {
-      id
-      title
-      updatedAt
-      project {
-        name
-      }
-      issue {
-        identifier
-      }
-    }
-  }
-}
-"""
+DOCUMENT_LIST_FIELDS = "id title project { name } issue { identifier }"
 
 PROJECT_UPDATE_CREATE_MUTATION = """
 mutation ProjectUpdateCreate($input: ProjectUpdateCreateInput!) {

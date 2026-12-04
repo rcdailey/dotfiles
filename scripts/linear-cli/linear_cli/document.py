@@ -15,11 +15,11 @@ from linear_cli._models import Document
 from linear_cli._queries import (
     DOCUMENT_CREATE_MUTATION,
     DOCUMENT_DELETE_MUTATION,
+    DOCUMENT_LIST_FIELDS,
     DOCUMENT_QUERY,
     DOCUMENT_UPDATE_MUTATION,
-    DOCUMENTS_QUERY,
 )
-from linear_cli._resolve import Batch
+from linear_cli._resolve import Batch, project_filter
 
 _FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
 
@@ -30,16 +30,26 @@ def cli() -> None:
 
 
 @cli.command("list")
-@click.option("--project", "project_name", default=None, help="Filter by project name.")
-def list_documents(project_name: str | None) -> None:
+@click.option("--project", "project_ref", default=None, help="Filter by project name or UUID.")
+def list_documents(project_ref: str | None) -> None:
     """List documents."""
-    filt = {"project": {"name": {"eqIgnoreCase": project_name}}} if project_name else None
-    try:
-        data = execute(DOCUMENTS_QUERY, {"filter": filt})
-    except LinearError as exc:
-        die(str(exc))
-
-    nodes = (data.get("documents") or {}).get("nodes", [])
+    batch = Batch()
+    # The project check rides in the same request; an unknown project is an error, not an
+    # empty list.
+    get_project = batch.project_id(project_ref) if project_ref else None
+    alias = batch.add(
+        f"documents(first: 50, filter: $filter) {{ nodes {{ {DOCUMENT_LIST_FIELDS} }} }}",
+        {
+            "filter": (
+                "DocumentFilter",
+                {"project": project_filter(project_ref)} if project_ref else None,
+            )
+        },
+    )
+    batch.run()
+    if get_project:
+        get_project()
+    nodes = batch.nodes(alias)
 
     if not nodes:
         click.echo("no documents found")

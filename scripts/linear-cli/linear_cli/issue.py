@@ -143,7 +143,7 @@ def _issue_filter(opts: _IssueQuery, batch: Batch) -> tuple[dict, list[Callable[
     if opts.creator:
         issue_filter["creator"] = user_filter(opts.creator)
     if opts.label:
-        issue_filter["labels"] = {"name": {"eq": opts.label}}
+        issue_filter["labels"] = {"name": {"eqIgnoreCase": opts.label}}
     if cycle:
         issue_filter["cycle"] = cycle
     if opts.estimate_filter is not None:
