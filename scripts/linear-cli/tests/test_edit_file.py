@@ -37,6 +37,7 @@ class Linear(FakeLinear):
             "title": "Old title",
             "description": "## Goal\n\nOld body.",
             "updatedAt": self.updated_at,
+            "children": {"nodes": []},
         }
 
 

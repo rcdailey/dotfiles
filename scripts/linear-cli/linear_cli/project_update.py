@@ -6,14 +6,14 @@ import click
 
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute
+from linear_cli._graphql import MAX_PAGE, PAGE_INFO, execute, nested_nodes, paginate_limited
 from linear_cli._models import ProjectUpdate
 from linear_cli._queries import (
     PROJECT_UPDATE_CREATE_MUTATION,
     PROJECT_UPDATE_FIELDS,
     PROJECT_UPDATES_ALL_QUERY,
 )
-from linear_cli._render import echo_project_update
+from linear_cli._render import echo_more, echo_project_update
 from linear_cli._resolve import Batch, resolve_project_id
 
 _HEALTH_CHOICES = ["onTrack", "atRisk", "offTrack"]
@@ -27,22 +27,20 @@ def cli() -> None:
 @cli.command("list")
 @click.argument("project_id_or_name", required=False, default=None)
 @click.option("--full", is_flag=True, help="Show full update bodies instead of previews.")
-def list_updates(project_id_or_name: str | None, full: bool) -> None:
+@click.option(
+    "--limit", default=50, show_default=True, type=click.IntRange(1), help="Maximum updates."
+)
+def list_updates(project_id_or_name: str | None, full: bool, limit: int) -> None:
     """List project updates. Omit project to list all recent workspace updates."""
-    if project_id_or_name is None:
-        try:
-            data = execute(PROJECT_UPDATES_ALL_QUERY, {"first": 50})
-        except LinearError as exc:
-            die(str(exc))
-        nodes = (data.get("projectUpdates") or {}).get("nodes", [])
-    else:
-        batch = Batch()
-        get_project = batch.project_node(
-            project_id_or_name,
-            f"projectUpdates(first: 50, orderBy: createdAt) {{ nodes {{ {PROJECT_UPDATE_FIELDS} }} }}",
-        )
-        batch.run()
-        nodes = (get_project().get("projectUpdates") or {}).get("nodes", [])
+    try:
+        if project_id_or_name is None:
+            nodes, more = paginate_limited(
+                PROJECT_UPDATES_ALL_QUERY, {"first": MAX_PAGE}, ["projectUpdates"], limit
+            )
+        else:
+            nodes, more = _project_updates(project_id_or_name, limit)
+    except LinearError as exc:
+        die(str(exc))
 
     if not nodes:
         click.echo("no project updates found")
@@ -50,6 +48,28 @@ def list_updates(project_id_or_name: str | None, full: bool) -> None:
 
     for node in nodes:
         echo_project_update(ProjectUpdate.from_graphql(node), full=full)
+    if more:
+        echo_more(limit)
+
+
+def _project_updates(project_ref: str, limit: int) -> tuple[list[dict], bool]:
+    """Return up to ``limit`` of one project's updates and whether more exist."""
+    batch = Batch()
+    first = min(limit + 1, MAX_PAGE)
+    get_project = batch.project_node(
+        project_ref,
+        f"id projectUpdates(first: {first}, orderBy: createdAt) "
+        f"{{ {PAGE_INFO} nodes {{ {PROJECT_UPDATE_FIELDS} }} }}",
+    )
+    batch.run()
+    nodes = nested_nodes(
+        get_project(),
+        "project.projectUpdates",
+        PROJECT_UPDATE_FIELDS,
+        arguments="orderBy: createdAt",
+        limit=limit + 1,
+    )
+    return nodes[:limit], len(nodes) > limit
 
 
 @cli.command("add")

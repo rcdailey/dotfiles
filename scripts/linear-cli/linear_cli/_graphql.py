@@ -19,6 +19,9 @@ from linear_cli._errors import LinearError, die
 _REQUESTS_WARN_BELOW = 100
 _COMPLEXITY_WARN_SHARE = 0.05
 _MAX_QUERY_ATTEMPTS = 2
+PAGE_INFO = "pageInfo { hasNextPage endCursor }"
+# Largest page Linear serves; follow-up pages use it to keep request counts low.
+MAX_PAGE = 250
 # Warnings already printed; a command that sends several requests warns only once.
 _rate_limit_warnings: list[str] = []
 
@@ -230,3 +233,42 @@ def paginate(
         connection = None
 
     return nodes[:limit] if limit is not None else nodes
+
+
+def paginate_limited(
+    query: str,
+    variables: dict | None,
+    connection_path: list[str],
+    limit: int,
+    *,
+    first_page: dict | None = None,
+) -> tuple[list, bool]:
+    """Return up to ``limit`` nodes and whether more exist.
+
+    Linear reports no total count, so this asks for one node beyond ``limit`` to tell. A
+    ``first_page`` fetched elsewhere must likewise request ``limit + 1`` nodes.
+    """
+    nodes = paginate(query, variables, connection_path, limit=limit + 1, first_page=first_page)
+    return nodes[:limit], len(nodes) > limit
+
+
+def nested_nodes(
+    owner: dict, path: str, selection: str, *, arguments: str = "", limit: int | None = None
+) -> list:
+    """Return the nodes of a connection nested in ``owner``, up to ``limit``.
+
+    ``path`` names the owner's root query field and the connection, such as
+    ``"team.states"``. ``owner`` must carry its ``id``. Commands usually read the connection's
+    first page, with ``pageInfo``, inside a combined request; follow-up requests then fetch the
+    remaining pages only when that page reports more. Without a first page in ``owner``, every
+    page is fetched. ``arguments`` adds connection arguments such as ``orderBy: createdAt``.
+    """
+    root, field = path.split(".")
+    extra = f", {arguments}" if arguments else ""
+    query = (
+        f"query($id: String!, $first: Int, $after: String) {{ {root}(id: $id) {{ "
+        f"{field}(first: $first, after: $after{extra}) {{ {PAGE_INFO} nodes {{ {selection} }} }}"
+        " } }"
+    )
+    variables = {"id": owner["id"], "first": MAX_PAGE}
+    return paginate(query, variables, [root, field], limit=limit, first_page=owner.get(field))

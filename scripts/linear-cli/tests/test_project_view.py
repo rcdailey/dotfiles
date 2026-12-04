@@ -31,6 +31,7 @@ PROJECT = {
         ],
     },
     "projectMilestones": {"nodes": [{"id": "ms-1", "name": "Deep Linking"}]},
+    "teams": {"nodes": []},
 }
 
 

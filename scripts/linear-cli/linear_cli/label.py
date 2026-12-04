@@ -6,7 +6,7 @@ import click
 
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute, paginate
+from linear_cli._graphql import MAX_PAGE, PAGE_INFO, paginate
 from linear_cli._models import Label
 from linear_cli._queries import LABEL_GROUPS_QUERY, LABELS_QUERY
 from linear_cli._resolve import Batch
@@ -20,13 +20,12 @@ def cli() -> None:
 @cli.command("groups")
 def list_groups() -> None:
     """List label group names, one per line."""
-    filt: dict = {"isGroup": {"eq": True}}
+    variables = {"filter": {"isGroup": {"eq": True}}, "first": MAX_PAGE}
     try:
-        data = execute(LABEL_GROUPS_QUERY, {"filter": filt})
+        nodes = paginate(LABEL_GROUPS_QUERY, variables, ["issueLabels"])
     except LinearError as exc:
         die(str(exc))
 
-    nodes = (data.get("issueLabels") or {}).get("nodes", [])
     if not nodes:
         click.echo("no groups found")
         return
@@ -81,17 +80,26 @@ def _list_all() -> None:
 def _list_with_groups(group_names: tuple[str, ...]) -> None:
     """Fetch every named group's children in one request and display them indented."""
     batch = Batch()
+    filters = [{"parent": {"name": {"eqIgnoreCase": name}}} for name in group_names]
     aliases = [
         batch.add(
-            "issueLabels(filter: $filter) { nodes { name } }",
-            {"filter": ("IssueLabelFilter", {"parent": {"name": {"eqIgnoreCase": name}}})},
+            f"issueLabels(filter: $filter, first: $first) {{ {PAGE_INFO} nodes {{ name }} }}",
+            {"filter": ("IssueLabelFilter", filt), "first": ("Int", MAX_PAGE)},
         )
-        for name in group_names
+        for filt in filters
     ]
     batch.run()
-    for group_name, alias in zip(group_names, aliases, strict=True):
+    for group_name, filt, alias in zip(group_names, filters, aliases, strict=True):
+        try:
+            nodes = paginate(
+                LABELS_QUERY,
+                {"filter": filt, "first": MAX_PAGE},
+                ["issueLabels"],
+                first_page=batch.data.get(alias) or {},
+            )
+        except LinearError as exc:
+            die(str(exc))
         click.echo(f"{group_name} (group)")
-        for node in batch.nodes(alias):
-            name = node.get("name", "")
-            if name:
+        for node in nodes:
+            if name := node.get("name", ""):
                 click.echo(f"  {name}")

@@ -6,7 +6,7 @@ import click
 
 from linear_cli._click import HelpfulGroup
 from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute
+from linear_cli._graphql import MAX_PAGE, PAGE_INFO, nested_nodes, paginate
 from linear_cli._models import Team, User
 from linear_cli._queries import TEAMS_QUERY, USER_FIELDS
 from linear_cli._resolve import Batch
@@ -21,11 +21,10 @@ def cli() -> None:
 def list_teams() -> None:
     """List all teams."""
     try:
-        data = execute(TEAMS_QUERY)
+        nodes = paginate(TEAMS_QUERY, {"first": MAX_PAGE}, ["teams"])
     except LinearError as exc:
         die(str(exc))
 
-    nodes = (data.get("teams") or {}).get("nodes", [])
     if not nodes:
         click.echo("no teams found")
         return
@@ -39,9 +38,13 @@ def list_teams() -> None:
 def members(team_key: str) -> None:
     """List members of a team (accepts team key, e.g. ENG)."""
     batch = Batch()
-    get_team = batch.team_node(team_key, f"members {{ nodes {{ {USER_FIELDS} }} }}")
+    get_team = batch.team_node(team_key, f"id members {{ {PAGE_INFO} nodes {{ {USER_FIELDS} }} }}")
     batch.run()
-    nodes = (get_team().get("members") or {}).get("nodes", [])
+    team = get_team()
+    try:
+        nodes = nested_nodes(team, "team.members", USER_FIELDS)
+    except LinearError as exc:
+        die(str(exc))
     if not nodes:
         click.echo("no members found")
         return

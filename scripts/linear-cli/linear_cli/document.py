@@ -10,7 +10,7 @@ import click
 from linear_cli._click import HelpfulGroup
 from linear_cli._edit_file import check_edit_file, read_edit_file, read_markdown, write_edit_file
 from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute
+from linear_cli._graphql import MAX_PAGE, PAGE_INFO, execute, paginate_limited
 from linear_cli._models import Document
 from linear_cli._queries import (
     DOCUMENT_CREATE_MUTATION,
@@ -18,7 +18,9 @@ from linear_cli._queries import (
     DOCUMENT_LIST_FIELDS,
     DOCUMENT_QUERY,
     DOCUMENT_UPDATE_MUTATION,
+    DOCUMENTS_QUERY,
 )
+from linear_cli._render import echo_more
 from linear_cli._resolve import Batch, project_filter
 
 _FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
@@ -31,25 +33,33 @@ def cli() -> None:
 
 @cli.command("list")
 @click.option("--project", "project_ref", default=None, help="Filter by project name or UUID.")
-def list_documents(project_ref: str | None) -> None:
+@click.option(
+    "--limit", default=50, show_default=True, type=click.IntRange(1), help="Maximum documents."
+)
+def list_documents(project_ref: str | None, limit: int) -> None:
     """List documents."""
+    doc_filter = {"project": project_filter(project_ref)} if project_ref else None
     batch = Batch()
     # The project check rides in the same request; an unknown project is an error, not an
     # empty list.
     get_project = batch.project_id(project_ref) if project_ref else None
     alias = batch.add(
-        f"documents(first: 50, filter: $filter) {{ nodes {{ {DOCUMENT_LIST_FIELDS} }} }}",
-        {
-            "filter": (
-                "DocumentFilter",
-                {"project": project_filter(project_ref)} if project_ref else None,
-            )
-        },
+        f"documents(first: $first, filter: $filter) {{ {PAGE_INFO} nodes {{ {DOCUMENT_LIST_FIELDS} }} }}",
+        {"filter": ("DocumentFilter", doc_filter), "first": ("Int", min(limit + 1, MAX_PAGE))},
     )
     batch.run()
     if get_project:
         get_project()
-    nodes = batch.nodes(alias)
+    try:
+        nodes, more = paginate_limited(
+            DOCUMENTS_QUERY,
+            {"filter": doc_filter, "first": MAX_PAGE},
+            ["documents"],
+            limit,
+            first_page=batch.data.get(alias) or {},
+        )
+    except LinearError as exc:
+        die(str(exc))
 
     if not nodes:
         click.echo("no documents found")
@@ -59,6 +69,8 @@ def list_documents(project_ref: str | None) -> None:
         parent = doc.project_name or doc.issue_identifier
         line = f"{doc.id}  {doc.title}"
         click.echo(f"{line}  [{parent}]" if parent else line)
+    if more:
+        echo_more(limit)
 
 
 def _version(doc: Document) -> str:
