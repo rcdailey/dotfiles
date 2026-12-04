@@ -28,6 +28,15 @@ repos:
   - id: ruff-format
     files: ^(.*\.py|.*/executable_.*)$
 
+# Python: ty type checking for projects that lock it in their dev dependency group
+- repo: local
+  hooks:
+  - id: ty-linear-cli
+    name: ty (linear-cli)
+    entry: uv run --project scripts/linear-cli --locked ty check --project scripts/linear-cli
+    language: system
+    files: ^scripts/linear-cli/
+    pass_filenames: false
 
 # YAML validation
 - repo: https://github.com/adrienverge/yamllint

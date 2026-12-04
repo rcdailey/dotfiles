@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from click.testing import CliRunner
+
 from linear_cli.project import cli
 
 PROJECT_ID = "11111111-2222-3333-4444-555555555555"

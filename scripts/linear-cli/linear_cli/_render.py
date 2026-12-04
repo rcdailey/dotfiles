@@ -124,8 +124,8 @@ def echo_comments(comments: list[Comment]) -> None:
     ids = {c.id for c in ordered}
     replies: dict[str, list[Comment]] = {}
     for comment in ordered:
-        if comment.parent_id in ids:
-            replies.setdefault(comment.parent_id, []).append(comment)
+        if (parent_id := comment.parent_id) in ids and parent_id is not None:
+            replies.setdefault(parent_id, []).append(comment)
     for comment in ordered:
         if comment.parent_id in ids:
             continue

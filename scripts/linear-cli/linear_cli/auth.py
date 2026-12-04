@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from http import HTTPStatus
 
 import click
 
@@ -30,7 +31,7 @@ def _validate_api_key(key: str) -> str | None:
             json.dumps({"query": VIEWER_QUERY}).encode(),
             {"Authorization": key, "Content-Type": "application/json"},
         )
-        if response.status >= 400:
+        if response.status >= HTTPStatus.BAD_REQUEST:
             return None
         body = response.json()
     except (*_http.TRANSPORT_ERRORS, ValueError):

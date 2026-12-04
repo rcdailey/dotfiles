@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from click.testing import CliRunner
+
 from linear_cli.issue import cli
 
 UPDATED_AT = "2026-10-29T14:00:00.000Z"

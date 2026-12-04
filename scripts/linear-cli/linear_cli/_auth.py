@@ -6,8 +6,17 @@ import json
 import os
 import time
 import urllib.parse
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
+
+# Only `auth login` needs these; lazy loading keeps them off every other command's startup.
+lazy import base64
+lazy import hashlib
+lazy import http.server
+lazy import secrets
+lazy import threading
+lazy import webbrowser
 
 import click
 
@@ -37,7 +46,7 @@ def _post_token(form: dict[str, str]) -> dict:
         )
     except _http.TRANSPORT_ERRORS as exc:
         raise LinearError(f"OAuth token request failed: {exc}") from exc
-    if response.status >= 400:
+    if response.status >= HTTPStatus.BAD_REQUEST:
         raise LinearError(f"OAuth token endpoint returned HTTP {response.status}")
     try:
         data = response.json()
@@ -56,7 +65,7 @@ def load_tokens() -> dict | None:
         if not isinstance(data, dict):
             return None
         return data
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except FileNotFoundError, json.JSONDecodeError, OSError:
         return None
 
 
@@ -70,11 +79,7 @@ def save_tokens(data: dict) -> None:
 
 def clear_tokens() -> None:
     """Delete stored tokens file."""
-    path = _get_tokens_path()
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
+    _get_tokens_path().unlink(missing_ok=True)
 
 
 def refresh_access_token(tokens: dict) -> dict:
@@ -112,7 +117,7 @@ def get_access_token(tokens: dict | None) -> str | None:
     if time.time() >= expires_at - 300:
         try:
             tokens = refresh_access_token(tokens)
-        except (LinearError, KeyError, OSError):
+        except LinearError, KeyError, OSError:
             return None
     return tokens.get("access_token")
 
@@ -135,14 +140,6 @@ def run_oauth_flow(client_id: str, port: int) -> dict:
 
     Returns stored tokens dict.
     """
-    # Login-only modules stay out of the import path every other command pays for.
-    import base64
-    import hashlib
-    import http.server
-    import secrets
-    import threading
-    import webbrowser
-
     # PKCE (RFC 7636): random verifier, S256 challenge.
     verifier = secrets.token_urlsafe(64)
     digest = hashlib.sha256(verifier.encode()).digest()

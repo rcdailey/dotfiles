@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from http import HTTPStatus
 
 import click
 
@@ -43,7 +44,10 @@ def _send(body: bytes, headers: dict, *, retry: bool) -> _http.Response:
                 continue
             raise LinearError(f"Linear API request failed: {exc}") from exc
 
-        transient = response.status == 429 or response.status >= 500
+        transient = (
+            response.status == HTTPStatus.TOO_MANY_REQUESTS
+            or response.status >= HTTPStatus.INTERNAL_SERVER_ERROR
+        )
         if transient and attempt + 1 < attempts:
             time.sleep(_retry_delay(response, attempt))
             continue
@@ -92,9 +96,9 @@ def _get_auth_header() -> dict:
     if tokens and tokens.get("auth_type") == "api_key" and tokens.get("api_key"):
         return {"Authorization": tokens["api_key"]}
     token = _auth.get_access_token(tokens)
-    if token:
-        return {"Authorization": f"Bearer {token}"}
-    die("not authenticated; run 'linear auth login' or set LINEAR_API_KEY")
+    if not token:
+        die("not authenticated; run 'linear auth login' or set LINEAR_API_KEY")
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _warn_rate_limit(response: _http.Response) -> None:
@@ -126,7 +130,8 @@ def _request(query: str, variables: dict | None) -> dict:
 
     # Refresh only when the request used the stored OAuth token; retrying an API-key request with
     # it would silently switch workspaces.
-    if response.status == 401 and headers["Authorization"].startswith("Bearer "):
+    used_oauth = headers["Authorization"].startswith("Bearer ")
+    if response.status == HTTPStatus.UNAUTHORIZED and used_oauth:
         tokens = _auth.load_tokens()
         if tokens and tokens.get("auth_type") != "api_key":
             try:
@@ -136,7 +141,7 @@ def _request(query: str, variables: dict | None) -> dict:
             headers["Authorization"] = f"Bearer {new_tokens['access_token']}"
             response = _send(body, headers, retry=retry)
 
-    if response.status >= 400:
+    if response.status >= HTTPStatus.BAD_REQUEST:
         try:
             errors = _graphql_errors(_response_body(response))
         except LinearError:
