@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import time
 from http import HTTPStatus
+lazy from datetime import datetime
 
 import click
 
@@ -14,8 +16,11 @@ from linear_cli import _auth, _http
 from linear_cli._config import LINEAR_BASE_URL
 from linear_cli._errors import LinearError, die
 
-_RATE_LIMIT_WARN_THRESHOLD = 100
+_REQUESTS_WARN_BELOW = 100
+_COMPLEXITY_WARN_SHARE = 0.05
 _MAX_QUERY_ATTEMPTS = 2
+# Warnings already printed; a command that sends several requests warns only once.
+_rate_limit_warnings: list[str] = []
 
 
 def _is_mutation(query: str) -> bool:
@@ -101,17 +106,39 @@ def _get_auth_header() -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _rate_limit_warning(headers: http.client.HTTPMessage) -> str | None:
+    """Describe the first of Linear's hourly budgets that is running low, if any.
+
+    Linear meters requests and query complexity separately and reports each budget's limit,
+    remaining amount, and reset time (epoch milliseconds) in X-RateLimit-<Budget>-* headers.
+    """
+    for budget, warn_below in (
+        ("requests", lambda limit: _REQUESTS_WARN_BELOW),
+        ("complexity", lambda limit: limit * _COMPLEXITY_WARN_SHARE),
+    ):
+        prefix = f"X-RateLimit-{budget.title()}"
+        try:
+            limit, remaining, reset_ms = (
+                int(headers[f"{prefix}-{name}"]) for name in ("Limit", "Remaining", "Reset")
+            )
+        except TypeError, ValueError:
+            continue
+        if remaining < warn_below(limit):
+            reset = datetime.fromtimestamp(reset_ms / 1000).astimezone()
+            return (
+                f"warning: Linear {budget} budget low: {remaining} of {limit} left, "
+                f"resets {reset.isoformat(timespec='seconds')}"
+            )
+    return None
+
+
 def _warn_rate_limit(response: _http.Response) -> None:
-    remaining = response.headers.get("X-RateLimit-Remaining")
-    if remaining is None:
+    """Print a low-budget warning to stderr, once per process."""
+    if _rate_limit_warnings:
         return
-    try:
-        if int(remaining) >= _RATE_LIMIT_WARN_THRESHOLD:
-            return
-    except ValueError:
-        return
-    reset = response.headers.get("X-RateLimit-Reset", "unknown")
-    click.echo(f"warning: rate limit low ({remaining} remaining, resets {reset})", err=True)
+    if warning := _rate_limit_warning(response.headers):
+        click.echo(warning, err=True)
+        _rate_limit_warnings.append(warning)
 
 
 def _request(query: str, variables: dict | None) -> dict:
@@ -130,16 +157,10 @@ def _request(query: str, variables: dict | None) -> dict:
 
     # Refresh only when the request used the stored OAuth token; retrying an API-key request with
     # it would silently switch workspaces.
-    used_oauth = headers["Authorization"].startswith("Bearer ")
-    if response.status == HTTPStatus.UNAUTHORIZED and used_oauth:
-        tokens = _auth.load_tokens()
-        if tokens and tokens.get("auth_type") != "api_key":
-            try:
-                new_tokens = _auth.refresh_access_token(tokens)
-            except Exception as exc:
-                raise LinearError("OAuth refresh failed; run 'linear auth login'") from exc
-            headers["Authorization"] = f"Bearer {new_tokens['access_token']}"
-            response = _send(body, headers, retry=retry)
+    oauth_token = headers["Authorization"].removeprefix("Bearer ")
+    if response.status == HTTPStatus.UNAUTHORIZED and oauth_token != headers["Authorization"]:
+        headers["Authorization"] = f"Bearer {_auth.refresh_access_token(oauth_token)}"
+        response = _send(body, headers, retry=retry)
 
     if response.status >= HTTPStatus.BAD_REQUEST:
         try:

@@ -18,7 +18,11 @@ per-command `-h`. This skill covers only workflow and semantics that help omits.
 ## Auth
 
 `linear auth login` stores tokens in `~/.local/state/linear-cli/tokens.json`; OAuth requires
-`LINEAR_CLIENT_ID`. `LINEAR_API_KEY` overrides stored credentials when set.
+`LINEAR_CLIENT_ID`. `LINEAR_API_KEY` overrides stored credentials when set. Parallel `linear`
+processes can share one OAuth login.
+
+A `warning: Linear ... budget low` line on stderr means the hourly rate limit is nearly spent; stop
+loops and repeated reads until the printed reset time.
 
 ## Destructive operations
 
