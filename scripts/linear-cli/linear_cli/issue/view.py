@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
+
 import click
 
 from linear_cli._edit_file import write_edit_file
 from linear_cli._errors import LinearError
-from linear_cli._graphql import PAGE_INFO, execute, nested_nodes, paginate
+from linear_cli._graphql import PAGE_INFO, nested_nodes, paginate
 from linear_cli._models import Comment, Issue, priority_label
 from linear_cli._queries import COMMENT_FIELDS, COMMENTS_QUERY
 from linear_cli._render import echo_comments, echo_issue_summary, estimate_text, issue_times_text
+from linear_cli._resolve import Batch
 
 _CHILD_FIELDS = """
         identifier title subIssueSortOrder state { name } priority assignee { name }
@@ -19,17 +23,14 @@ _CHILD_FIELDS = """
 
 # $withComments embeds the first page of full comments under the "commentThread" alias; without
 # it, the plain "comments" field carries only IDs for the count.
-_ISSUE_QUERY = f"""
-query Issue($id: String!, $withComments: Boolean!) {{
-  issue(id: $id) {{
+_ISSUE_FIELDS = f"""
     id identifier title description priority estimate url
     createdAt startedAt completedAt updatedAt
     state {{ name type }}
     assignee {{ name }}
-    labels {{ nodes {{ id name }} }}
-    team {{ id key }}
-    project {{ id name state }}
-    projectMilestone {{ id name }}
+    labels {{ nodes {{ name }} }}
+    project {{ name state }}
+    projectMilestone {{ name }}
     parent {{ identifier title }}
     children {{ {PAGE_INFO} nodes {{ {_CHILD_FIELDS} }} }}
     documents {{ nodes {{ id title }} }}
@@ -37,8 +38,6 @@ query Issue($id: String!, $withComments: Boolean!) {{
     commentThread: comments(first: 100) @include(if: $withComments) {{
       {PAGE_INFO} nodes {{ {COMMENT_FIELDS} }}
     }}
-  }}
-}}
 """
 
 
@@ -48,11 +47,11 @@ query Issue($id: String!, $withComments: Boolean!) {{
 def view(issue_ids: tuple[str, ...], include_comments: bool) -> None:
     """View issues by ID or identifier (e.g. ENG-123 ENG-124)."""
     failed = False
-    for index, issue_id in enumerate(issue_ids):
+    for index, (issue_id, get_node) in enumerate(_fetch(issue_ids, include_comments)):
         if index:
             click.echo("")
         try:
-            _view_one(issue_id, include_comments)
+            _view_one(issue_id, get_node(), include_comments)
         except LinearError as exc:
             click.echo(f"error: {issue_id}: {exc}", err=True)
             failed = True
@@ -60,12 +59,42 @@ def view(issue_ids: tuple[str, ...], include_comments: bool) -> None:
         raise SystemExit(1)
 
 
-def _view_one(issue_id: str, include_comments: bool) -> None:
+def _fetch(
+    issue_ids: tuple[str, ...], include_comments: bool
+) -> list[tuple[str, Callable[[], dict]]]:
+    """Pair each issue ID with a getter for its node, fetching every issue in one request.
+
+    Linear fails the whole request when any issue is missing, so on failure each getter fetches
+    its own issue and raises that issue's error.
+    """
+    batch = Batch()
+    getters = [_add_issue(batch, issue_id, include_comments) for issue_id in issue_ids]
+    try:
+        batch.run()
+    except LinearError as exc:
+        if len(issue_ids) == 1:
+            return [(issue_ids[0], partial(_raise, exc))]
+        getters = [partial(_fetch_one, issue_id, include_comments) for issue_id in issue_ids]
+    return list(zip(issue_ids, getters, strict=True))
+
+
+def _raise(error: LinearError) -> dict:
+    raise error
+
+
+def _add_issue(batch: Batch, issue_id: str, include_comments: bool) -> Callable[[], dict]:
+    return batch.issue(issue_id, _ISSUE_FIELDS, {"withComments": ("Boolean!", include_comments)})
+
+
+def _fetch_one(issue_id: str, include_comments: bool) -> dict:
+    batch = Batch()
+    get_node = _add_issue(batch, issue_id, include_comments)
+    batch.run()
+    return get_node()
+
+
+def _view_one(issue_id: str, node: dict, include_comments: bool) -> None:
     """Print one issue, then write its edit file and print the path."""
-    data = execute(_ISSUE_QUERY, {"id": issue_id, "withComments": include_comments})
-    node = data.get("issue")
-    if not node:
-        raise LinearError("issue not found")
     comment_nodes: list[dict] = []
     if include_comments:
         comment_nodes = paginate(

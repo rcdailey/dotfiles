@@ -13,23 +13,9 @@ VIEWER_QUERY = "query { viewer { id name displayName email active } }"
 # Fields echo_issue_summary renders, plus the work-order position views sort by; keep list
 # queries to exactly this set.
 ISSUE_SUMMARY_FIELDS = """
-      id
-      identifier
-      title
-      sortOrder
-      priority
-      estimate
-      url
-      createdAt
-      startedAt
-      completedAt
-      updatedAt
-      state { name type }
-      assignee { name }
-      labels { nodes { name } }
-      project { name }
-      projectMilestone { name }
-      documents { nodes { id } }
+      identifier title sortOrder priority estimate createdAt startedAt completedAt updatedAt
+      state { name type } assignee { name } labels { nodes { name } } project { name }
+      projectMilestone { name } documents { nodes { id } }
 """
 
 ISSUE_CONNECTION = f"{PAGE_INFO} nodes {{ {ISSUE_SUMMARY_FIELDS} }}"
