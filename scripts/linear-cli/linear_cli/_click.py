@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from typing import Any
+
 import click
 
 from linear_cli._errors import LinearError
@@ -32,11 +35,30 @@ class HelpfulGroup(click.Group):
 
 
 class RecursiveHelpGroup(HelpfulGroup):
-    """Click group whose help lists every leaf command in one compact view.
+    """Root Click group: loads subcommands on demand and lists every leaf in one compact help.
 
-    Each leaf renders as a signature line plus one indented line per documented option, so a
-    single ``--help`` call carries the semantics that per-command help would otherwise hold.
+    ``lazy_commands`` maps each subcommand name to a loader, so running one command imports only
+    its own module. Help loads every loader. Each leaf renders as a signature line plus one
+    indented line per documented option, so a single ``--help`` call carries the semantics that
+    per-command help would otherwise hold.
     """
+
+    def __init__(
+        self,
+        *args: Any,
+        lazy_commands: Mapping[str, Callable[[], click.Command]],
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self.lazy_commands = lazy_commands
+
+    def list_commands(self, ctx: click.Context) -> list[str]:
+        return sorted([*super().list_commands(ctx), *self.lazy_commands])
+
+    def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
+        if load := self.lazy_commands.get(cmd_name):
+            return load()
+        return super().get_command(ctx, cmd_name)
 
     def format_help(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
         """Render every leaf command from Click's command metadata."""
