@@ -8,31 +8,29 @@ from pathlib import Path
 from unittest import mock
 
 from click.testing import CliRunner
+from fake_linear import FakeLinear
 
 from linear_cli.issue import cli
 
 UPDATED_AT = "2026-10-29T14:00:00.000Z"
 
 
-class FakeLinear:
-    """Stands in for the Linear API so tests observe the mutations the CLI sends."""
+class Linear(FakeLinear):
+    """Holds one issue; tests change ``updated_at`` to model an edit made in Linear."""
 
     def __init__(self) -> None:
+        super().__init__()
         self.updated_at = UPDATED_AT
-        self.mutations: list[dict] = []
 
-    def execute(self, query: str, variables: dict | None = None) -> dict:
-        variables = variables or {}
-        if "issueUpdate" in query:
-            self.mutations.append(variables["input"])
-            issue = {"identifier": "ENG-1", "title": variables["input"].get("title", "Old")}
-            return {"issueUpdate": {"success": True, "issue": issue}}
-        if query.lstrip().startswith("query IssueView") or "withComments" in variables:
-            return {"issue": self._issue()}
-        # Batched lookups alias the issue as q0.
-        return {"q0": {"id": "uuid-1", "identifier": "ENG-1", "updatedAt": self.updated_at}}
+    @property
+    def inputs(self) -> list[dict]:
+        """The input of each issue update sent, in order."""
+        return [args["input"] for field, args in self.mutations if field == "issueUpdate"]
 
-    def _issue(self) -> dict:
+    def field_issueUpdate(self, id: str, input: dict) -> dict:
+        return {"success": True, "issue": {"identifier": "ENG-1", "title": input.get("title")}}
+
+    def field_issue(self, id: str) -> dict:
         return {
             "id": "uuid-1",
             "identifier": "ENG-1",
@@ -49,11 +47,8 @@ class EditFileTest(unittest.TestCase):
         tempdir = mock.patch.object(tempfile, "tempdir", self.tmp.name)
         tempdir.start()
         self.addCleanup(tempdir.stop)
-        self.linear = FakeLinear()
-        for target in ("linear_cli.issue.execute", "linear_cli._resolve.execute"):
-            patcher = mock.patch(target, self.linear.execute)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.linear = Linear()
+        self.linear.install(self)
         self.runner = CliRunner()
 
     def view(self) -> tuple[str, Path]:
@@ -79,7 +74,7 @@ class EditFileTest(unittest.TestCase):
         result = self.update(path)
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(
-            self.linear.mutations, [{"title": "New title", "description": "## Goal\n\nNew body."}]
+            self.linear.inputs, [{"title": "New title", "description": "## Goal\n\nNew body."}]
         )
         self.assertFalse(path.exists())
 
@@ -88,7 +83,7 @@ class EditFileTest(unittest.TestCase):
         path.write_text(path.read_text().replace("---\n# Old title", "---\n\n# New title"))
         result = self.update(path)
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(self.linear.mutations[0]["title"], "New title")
+        self.assertEqual(self.linear.inputs[0]["title"], "New title")
 
     def test_view_excludes_edit_files_from_markdown_formatting(self) -> None:
         _, path = self.view()
@@ -139,7 +134,7 @@ class EditFileTest(unittest.TestCase):
         path.write_text(path.read_text().replace("Old title", "New title"))
         result = self.runner.invoke(cli, ["update", "ENG-1", "--priority", "2"])
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(self.linear.mutations, [{"priority": 2}])
+        self.assertEqual(self.linear.inputs, [{"priority": 2}])
         self.assertTrue(path.exists())
 
 

@@ -6,12 +6,11 @@ the CLI sends, or that no mutation is sent when a lookup fails.
 
 from __future__ import annotations
 
-import re
 import unittest
 from typing import Any
-from unittest import mock
 
 from click.testing import CliRunner
+from fake_linear import FakeLinear
 
 from linear_cli import issue, milestone, project
 
@@ -30,66 +29,39 @@ MILESTONE: dict[str, Any] = {
     },
 }
 EMPTY_MILESTONE: dict[str, Any] = {"id": "ms-empty", "name": "Empty", "issues": {"nodes": []}}
-_ALIAS_RE = re.compile(r"(q\d+): (\w+)")
 
 
-class FakeLinear:
-    """Answers name lookups from fixed data and records every mutation input."""
+class Linear(FakeLinear):
+    """Answers name lookups from fixed data."""
 
-    def __init__(self) -> None:
-        self.mutations: list[tuple[str, dict]] = []
+    def field_projects(self, **_: object) -> dict:
+        return {"nodes": [{"id": PROJECT_ID}]}
 
-    def execute(self, query: str, variables: dict | None = None) -> dict:
-        variables = variables or {}
-        if query.lstrip().startswith("mutation"):
-            return self._mutate(query, variables)
-        data: dict = {}
-        for alias, field in _ALIAS_RE.findall(query):
-            data[alias] = self._lookup(field, variables.get(f"{alias}_filter") or {})
-        return data
+    def field_projectMilestones(self, filter: dict, **_: object) -> dict:
+        name = filter["name"]["eqIgnoreCase"].lower()
+        return {"nodes": [m for m in (MILESTONE, EMPTY_MILESTONE) if m["name"].lower() == name]}
 
-    def _lookup(self, field: str, filt: dict) -> dict:
-        if field == "projects":
-            return {"nodes": [{"id": PROJECT_ID}]}
-        if field == "projectMilestones":
-            name = filt["name"]["eqIgnoreCase"].lower()
-            return {"nodes": [m for m in (MILESTONE, EMPTY_MILESTONE) if m["name"].lower() == name]}
-        if field == "users":
-            ref = filt["or"][0]["name"]["eqIgnoreCase"].lower()
-            matches = [u for u in USERS if ref in (u["name"].lower(), u["email"].lower())]
-            return {"nodes": matches}
-        return {}
+    def field_users(self, filter: dict) -> dict:
+        ref = filter["or"][0]["name"]["eqIgnoreCase"].lower()
+        return {"nodes": [u for u in USERS if ref in (u["name"].lower(), u["email"].lower())]}
 
-    def _mutate(self, query: str, variables: dict) -> dict:
-        if "projectMilestoneDelete(" in query:
-            self.mutations.append(("milestoneDelete", {"id": variables["id"]}))
-            return {"projectMilestoneDelete": {"success": True}}
-        if "projectMilestoneUpdate(" in query:
-            self.mutations.append(
-                ("milestoneUpdate", {"id": variables["id"], **variables["input"]})
-            )
-            return {"projectMilestoneUpdate": {"success": True, "projectMilestone": {}}}
-        if "projectUpdate(" in query:
-            self.mutations.append(("projectUpdate", {"id": variables["id"], **variables["input"]}))
-            return {"projectUpdate": {"success": True, "project": {}}}
-        if "u0: issueUpdate" in query:
-            data = {}
-            for key, ref in variables.items():
-                if re.fullmatch(r"i\d+", key):
-                    self.mutations.append(("issueUpdate", {"id": ref, **variables["input"]}))
-                    data[f"u{key[1:]}"] = {"success": True, "issue": {"identifier": ref}}
-            return data
-        self.mutations.append(("issueUpdate", {"id": variables["id"], **variables["input"]}))
-        return {"issueUpdate": {"success": True, "issue": {"identifier": variables["id"]}}}
+    def field_issueUpdate(self, id: str, input: dict) -> dict:
+        return {"success": True, "issue": {"identifier": id}}
+
+    def field_projectMilestoneUpdate(self, id: str, input: dict) -> dict:
+        return {"success": True, "projectMilestone": {}}
+
+    def field_projectMilestoneDelete(self, id: str) -> dict:
+        return {"success": True}
+
+    def field_projectUpdate(self, id: str, input: dict) -> dict:
+        return {"success": True, "project": {}}
 
 
 class UpdateByNameTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.linear = FakeLinear()
-        for module in ("issue", "milestone", "project", "_resolve"):
-            patcher = mock.patch(f"linear_cli.{module}.execute", self.linear.execute)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.linear = Linear()
+        self.linear.install(self)
         self.runner = CliRunner()
 
     def run_ok(self, cli, args: list[str]) -> str:
@@ -128,15 +100,18 @@ class UpdateByNameTest(unittest.TestCase):
             "projectId": None,
             "projectMilestoneId": None,
         }
-        self.assertEqual(self.linear.mutations, [("issueUpdate", {"id": "ENG-1", **cleared})])
+        self.assertEqual(
+            self.linear.mutations, [("issueUpdate", {"id": "ENG-1", "input": cleared})]
+        )
 
     def test_multi_issue_update_clears_milestone(self) -> None:
         self.run_ok(issue.cli, ["update", "ENG-1", "ENG-2", "--milestone", "none"])
+        cleared = {"projectMilestoneId": None}
         self.assertEqual(
             self.linear.mutations,
             [
-                ("issueUpdate", {"id": "ENG-1", "projectMilestoneId": None}),
-                ("issueUpdate", {"id": "ENG-2", "projectMilestoneId": None}),
+                ("issueUpdate", {"id": "ENG-1", "input": cleared}),
+                ("issueUpdate", {"id": "ENG-2", "input": cleared}),
             ],
         )
 
@@ -150,7 +125,8 @@ class UpdateByNameTest(unittest.TestCase):
     def test_issue_update_assigns_user_by_name(self) -> None:
         self.run_ok(issue.cli, ["update", "ENG-1", "--assignee", "robert dailey"])
         self.assertEqual(
-            self.linear.mutations, [("issueUpdate", {"id": "ENG-1", "assigneeId": "user-robert"})]
+            self.linear.mutations,
+            [("issueUpdate", {"id": "ENG-1", "input": {"assigneeId": "user-robert"}})],
         )
 
     def test_ambiguous_user_name_fails_without_mutation(self) -> None:
@@ -177,22 +153,27 @@ class UpdateByNameTest(unittest.TestCase):
             self.linear.mutations,
             [
                 (
-                    "milestoneUpdate",
-                    {"id": "ms-hardening", "targetDate": "2026-12-01", "description": None},
+                    "projectMilestoneUpdate",
+                    {
+                        "id": "ms-hardening",
+                        "input": {"targetDate": "2026-12-01", "description": None},
+                    },
                 )
             ],
         )
 
     def test_milestone_delete_without_issues(self) -> None:
         self.run_ok(milestone.cli, ["delete", "empty", "--project", "LTI"])
-        self.assertEqual(self.linear.mutations, [("milestoneDelete", {"id": "ms-empty"})])
+        self.assertEqual(self.linear.mutations, [("projectMilestoneDelete", {"id": "ms-empty"})])
 
     def test_milestone_delete_refuses_attached_issues_including_closed(self) -> None:
         self.run_fails(milestone.cli, ["delete", "Hardening", "--project", "LTI"], "ENG-1 [Done]")
 
     def test_milestone_delete_force_lists_affected_issues(self) -> None:
         output = self.run_ok(milestone.cli, ["delete", "Hardening", "--project", "LTI", "--force"])
-        self.assertEqual(self.linear.mutations, [("milestoneDelete", {"id": "ms-hardening"})])
+        self.assertEqual(
+            self.linear.mutations, [("projectMilestoneDelete", {"id": "ms-hardening"})]
+        )
         self.assertIn("ENG-1", output)
 
     def test_unknown_milestone_fails_without_mutation(self) -> None:
@@ -221,9 +202,11 @@ class UpdateByNameTest(unittest.TestCase):
                     "projectUpdate",
                     {
                         "id": PROJECT_ID,
-                        "startDate": "2026-01-05",
-                        "targetDate": None,
-                        "leadId": "user-robert",
+                        "input": {
+                            "startDate": "2026-01-05",
+                            "targetDate": None,
+                            "leadId": "user-robert",
+                        },
                     },
                 )
             ],
@@ -232,7 +215,8 @@ class UpdateByNameTest(unittest.TestCase):
     def test_project_update_clears_lead(self) -> None:
         self.run_ok(project.cli, ["update", PROJECT_ID, "--lead", "none"])
         self.assertEqual(
-            self.linear.mutations, [("projectUpdate", {"id": PROJECT_ID, "leadId": None})]
+            self.linear.mutations,
+            [("projectUpdate", {"id": PROJECT_ID, "input": {"leadId": None}})],
         )
 
 
