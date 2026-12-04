@@ -36,7 +36,6 @@ The CLI resolves names to UUIDs internally. Pass display names or keys for teams
 projects, milestones, and users (name or email); never look up UUIDs first. `none` clears only the
 options whose help says so; elsewhere it is literal text.
 
-- `--label` matches case-insensitively on `create` and `update`, but exactly on `list` and `search`.
 - `--cycle` requires `--team`.
 
 ## Create in one shot

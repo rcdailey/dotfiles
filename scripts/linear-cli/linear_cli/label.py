@@ -84,7 +84,7 @@ def _list_with_groups(group_names: tuple[str, ...]) -> None:
     aliases = [
         batch.add(
             "issueLabels(filter: $filter) { nodes { name } }",
-            {"filter": ("IssueLabelFilter", {"parent": {"name": {"eq": name}}})},
+            {"filter": ("IssueLabelFilter", {"parent": {"name": {"eqIgnoreCase": name}}})},
         )
         for name in group_names
     ]

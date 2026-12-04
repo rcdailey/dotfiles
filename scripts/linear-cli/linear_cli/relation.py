@@ -50,6 +50,11 @@ def create_relation(issue_id: str, type: str, related_id: str) -> dict:
     return result.get("issueRelation") or {}
 
 
+def _names(issue: dict | None, ref: str) -> bool:
+    """Return whether ``ref`` is the issue's identifier or UUID, ignoring case."""
+    return ref.lower() in {((issue or {}).get(key) or "").lower() for key in ("id", "identifier")}
+
+
 @click.group(cls=HelpfulGroup)
 def cli() -> None:
     """List, add, and remove issue relations."""
@@ -116,13 +121,14 @@ def remove_relation(issue_id: str, type: str, related_id: str) -> None:
     if not issue:
         die(f"issue '{source_id}' not found")
 
-    nodes = (issue.get("relations") or {}).get("nodes", [])
-    relation_id: str | None = None
-    for node in nodes:
-        rel = Relation.from_graphql(node)
-        if rel.type == api_type and (rel.related_identifier or "").upper() == target_id.upper():
-            relation_id = rel.id
-            break
+    relation_id = next(
+        (
+            node.get("id")
+            for node in (issue.get("relations") or {}).get("nodes", [])
+            if node.get("type") == api_type and _names(node.get("relatedIssue"), target_id)
+        ),
+        None,
+    )
 
     if not relation_id:
         die(f"relation '{type} {related_id}' not found on issue '{issue_id}'")
