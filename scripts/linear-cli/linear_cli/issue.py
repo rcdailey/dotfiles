@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -148,9 +149,8 @@ def _issue_filter(opts: _IssueQuery, batch: Batch) -> tuple[dict, list[Callable[
     if cycle:
         issue_filter["cycle"] = cycle
     if opts.estimate_filter is not None:
-        issue_filter["estimate"] = (
-            {"null": True} if is_none(opts.estimate_filter) else {"eq": float(opts.estimate_filter)}
-        )
+        estimate = _estimate_value(opts.estimate_filter)
+        issue_filter["estimate"] = {"null": True} if estimate is None else {"eq": estimate}
     if opts.project_name:
         checks += _project_scope(opts.project_name, opts.milestone_name, issue_filter, batch)
     # Linear's DateTimeOrDuration scalar parses and validates these values server-side.
@@ -209,9 +209,9 @@ def _project_scope(
 def _show_issues(opts: _IssueQuery, term: str | None) -> None:
     """Fetch the first page with filter checks in one request, page on, and render."""
     if opts.cycle and not opts.team_key:
-        raise SystemExit("error: --cycle requires --team")
+        raise click.UsageError("--cycle requires --team", click.get_current_context())
     if opts.milestone_name and not opts.project_name:
-        raise SystemExit("error: --milestone requires --project")
+        raise click.UsageError("--milestone requires --project", click.get_current_context())
     batch = Batch()
     issue_filter, checks = _issue_filter(opts, batch)
     variables: dict = {"filter": issue_filter or None, "first": min(opts.limit, _MAX_PAGE)}
@@ -553,26 +553,31 @@ def create(**options: Any) -> None:
         **get_placement(None),
     }
 
-    targets = [(rel_type, get()["id"], ref) for rel_type, get, ref in relation_getters]
-    decls = ["$input: IssueCreateInput!"]
-    fields = ["issueCreate(input: $input) { success issue { id identifier title url } }"]
-    variables: dict = {"input": input_data}
-    for index, (rel_type, related_id, _) in enumerate(targets):
-        decls.append(f"$r{index}: IssueRelationCreateInput!")
-        fields.append(f"r{index}: issueRelationCreate(input: $r{index}) {{ success }}")
-        variables[f"r{index}"] = relation_input(issue_id, rel_type, related_id)
-    # Fields run in order, so relations see the created issue. Linear applies a mutation document
-    # atomically: if any relation fails, the issue is not created either.
-    mutation = f"mutation({', '.join(decls)}) {{\n  " + "\n  ".join(fields) + "\n}"
-    data = execute(mutation, variables)
-    results = [data.get("issueCreate")] + [data.get(f"r{i}") for i in range(len(targets))]
-    if not all((result or {}).get("success") for result in results):
+    # Relations follow the issue in one mutation document, so they see the created issue, and a
+    # failing relation means the issue is not created either.
+    mutation = Batch("mutation")
+    created = mutation.add(
+        "issueCreate(input: $input) { success issue { identifier title url } }",
+        {"input": ("IssueCreateInput!", input_data)},
+    )
+    for rel_type, get_related, _ in relation_getters:
+        mutation.add(
+            "issueRelationCreate(input: $input) { success }",
+            {
+                "input": (
+                    "IssueRelationCreateInput!",
+                    relation_input(issue_id, rel_type, get_related()["id"]),
+                )
+            },
+        )
+    mutation.run()
+    if not mutation.all_succeeded():
         raise LinearError("issue creation failed")
 
-    issue = (data.get("issueCreate") or {}).get("issue") or {}
+    issue = (mutation.data.get(created) or {}).get("issue") or {}
     click.echo(f"created {issue.get('identifier')}  {issue.get('title')}")
     click.echo(issue.get("url"))
-    for rel_type, _, related_ref in targets:
+    for rel_type, _, related_ref in relation_getters:
         click.echo(f"relation created: {rel_type}  {related_ref}")
 
 
@@ -840,17 +845,18 @@ def _order_nodes(issue_refs: tuple[str, ...], field: str) -> list[dict]:
 
 
 def _apply_positions(nodes: list[dict], field: str, moves: dict[int, float]) -> None:
-    """Write new positions for the moved issues in one mutation request."""
-    decls, fields, variables = [], [], {}
+    """Write new positions for the moved issues in one mutation request; a failure moves none."""
+    mutation = Batch("mutation")
     for index, position in moves.items():
-        decls += [f"$i{index}: String!", f"$v{index}: IssueUpdateInput!"]
-        fields.append(f"u{index}: issueUpdate(id: $i{index}, input: $v{index}) {{ success }}")
-        variables[f"i{index}"] = nodes[index]["id"]
-        variables[f"v{index}"] = {field: position}
-    # Linear applies a mutation document atomically, so a failure moves no issue.
-    mutation = f"mutation({', '.join(decls)}) {{\n  " + "\n  ".join(fields) + "\n}"
-    data = execute(mutation, variables)
-    if not all((data.get(f"u{index}") or {}).get("success") for index in moves):
+        mutation.add(
+            "issueUpdate(id: $id, input: $input) { success }",
+            {
+                "id": ("String!", nodes[index]["id"]),
+                "input": ("IssueUpdateInput!", {field: position}),
+            },
+        )
+    mutation.run()
+    if not mutation.all_succeeded():
         raise LinearError("issue order update failed")
 
 
@@ -949,25 +955,20 @@ def _update_many(
     batch.run()
     update_input = get_placement(None)
 
-    decls = ["$input: IssueUpdateInput!"]
-    fields = []
-    variables: dict = {"input": update_input}
-    for index, ref in enumerate(issue_refs):
-        decls.append(f"$i{index}: String!")
-        fields.append(
-            f"u{index}: issueUpdate(id: $i{index}, input: $input) "
-            "{ success issue { identifier title } }"
+    mutation = Batch("mutation")
+    aliases = [
+        mutation.add(
+            "issueUpdate(id: $id, input: $input) { success issue { identifier title } }",
+            {"id": ("String!", ref), "input": ("IssueUpdateInput!", update_input)},
         )
-        variables[f"i{index}"] = ref
-    mutation = f"mutation({', '.join(decls)}) {{\n  " + "\n  ".join(fields) + "\n}"
-    try:
-        data = execute(mutation, variables)
-    except LinearError:
-        data = {}
-    results = [data.get(f"u{index}") or {} for index in range(len(issue_refs))]
-    if results and all(result.get("success") for result in results):
-        for result in results:
-            issue = result.get("issue") or {}
+        for ref in issue_refs
+    ]
+    # One bad reference rejects the whole document; the per-issue pass below reports it.
+    with contextlib.suppress(LinearError):
+        mutation.run()
+    if mutation.all_succeeded():
+        for alias in aliases:
+            issue = (mutation.data.get(alias) or {}).get("issue") or {}
             click.echo(f"updated {issue.get('identifier')}  {issue.get('title')}")
         return
 

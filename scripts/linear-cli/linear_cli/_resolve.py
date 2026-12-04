@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from linear_cli._errors import LinearError
 from linear_cli._graphql import execute
@@ -68,15 +68,19 @@ def resolve_project_id(ref: str) -> str:
 
 
 class Batch:
-    """One GraphQL query assembled from independent aliased fields.
+    """One GraphQL query or mutation document assembled from independent aliased fields.
 
-    ``add`` registers a field and returns its alias; ``run`` sends the query once and stores the
-    response in ``data``. The lookup helpers return getters that read ``data`` and raise
+    ``add`` registers a field and returns its alias; ``run`` sends the document once and stores
+    the response in ``data``. The lookup helpers return getters that read ``data`` and raise
     LinearError with the command's not-found message, so callers register everything first, call
     ``run``, then read.
+
+    In a mutation document Linear runs the fields in order and applies them atomically: when one
+    fails, none takes effect.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, operation: Literal["query", "mutation"] = "query") -> None:
+        self._operation = operation
         self._decls: list[str] = []
         self._fields: list[str] = []
         self._variables: dict[str, Any] = {}
@@ -102,9 +106,14 @@ class Batch:
         if not self._fields:
             return self.data
         decls = f"({', '.join(self._decls)})" if self._decls else ""
-        query = f"query{decls} {{\n  " + "\n  ".join(self._fields) + "\n}"
-        self.data = execute(query, self._variables or None)
+        document = f"{self._operation}{decls} {{\n  " + "\n  ".join(self._fields) + "\n}"
+        self.data = execute(document, self._variables or None)
         return self.data
+
+    def all_succeeded(self) -> bool:
+        """Return whether every mutation field reported ``success`` after ``run``."""
+        aliases = [f"q{index}" for index in range(len(self._fields))]
+        return bool(aliases) and all((self.data.get(a) or {}).get("success") for a in aliases)
 
     def nodes(self, alias: str) -> list[dict]:
         """Return the nodes of a connection field after ``run``."""
