@@ -74,19 +74,34 @@ implementation.
   what, how components connect, added or removed dependencies), boundaries visible outside the
   codebase, and data survival. Decide internal structure, algorithms, names, and library use
   yourself and record them below the plan's rule.
+
 - Facts are yours: look them up, never ask for them. Decisions are the user's: never answer one
   yourself. Use a conservative, reversible default for a technical unknown that affects no contract
   or acceptance outcome, and record the assumption.
+
 - Ask in rounds. A round holds every open decision whose prerequisites are settled; a question whose
   options depend on another open question waits for a later round. After each answer, recompute the
   round from what is now settled.
-- Ask in chat, not with the question tool, so the user can answer in their own words. Number each
-  question with a short title; state its options and their observable consequences in ordinary
-  language, with a concrete scenario when needed; then give your recommended answer. Word each
-  question so "yes" accepts the recommendation. Separate questions with a horizontal rule. Every
-  option must preserve settled scope and safety invariants.
+
+- Ask in chat, not with the question tool, so the user can answer in their own words. Separate
+  questions with a horizontal rule and format each as:
+
+  ```md
+  **<n>. <the question itself>**
+
+  <a few sentences: current state and what the answer changes, readable without other questions>
+
+  **Recommend:** <your answer>; <its reason>
+  **Also possible:** <alternative>, <what it costs or gains>
+  ```
+
+- Include an alternative only when a reasonable person might choose it; otherwise omit its line.
+  Explain alternatives only when the user disagrees or asks. "Yes" accepts every recommendation.
+  Every option must preserve settled scope and safety invariants.
+
 - Load the `domain-modeling` skill. Update the glossary when the interview settles a term; put
   decision records the interview settles into the plan's work, written after approval.
+
 - The interview ends when no open decision remains and nothing is silently assumed. A change with no
   open decision needs no questions.
 
