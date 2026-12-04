@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Install the fonts in ~/.config/fonts/Brewfile. Runs when that file changes.
+# Rerun once brew appears on PATH; a run before setup-system installs it exits early and records
+# success.
+# brew {{ lookPath "brew" }}
+# {{ include "dot_config/fonts/Brewfile" | sha256sum }}
+
+command -v brew >/dev/null || exit 0
+brew bundle --no-upgrade --file={{ joinPath .chezmoi.homeDir ".config/fonts/Brewfile" | quote }}
+# SIGUSR1 makes kitty reload its config, which resolves fonts again and picks up new ones
+pkill -USR1 -x kitty || true

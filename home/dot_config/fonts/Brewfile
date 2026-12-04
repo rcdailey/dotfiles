@@ -1,0 +1,7 @@
+# Fonts for every machine. Homebrew installs font casks on Linux too, into ~/.local/share/fonts.
+# chezmoi apply installs changes (run_onchange_after_install-fonts); setup-system installs on a
+# new machine.
+cask "font-maple-mono-nf"
+# Fallback when Maple Mono is missing (see fontconfig/fonts.conf); macOS falls back to Menlo,
+# which derives from DejaVu Sans Mono
+cask "font-dejavu" if OS.linux?
