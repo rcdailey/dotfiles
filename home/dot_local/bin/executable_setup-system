@@ -76,8 +76,7 @@ setup_homebrew() {
 
 install_brew_packages() {
   local platform="$1" brewfile
-  # Font casks install on Linux too, into ~/.local/share/fonts
-  brewfile=$'brew "mise"\nbrew "rbw"\ncask "font-maple-mono-nf"\n'
+  brewfile=$'brew "mise"\nbrew "rbw"\n'
   if [[ "$platform" == macos ]]; then
     brewfile+=$'brew "zsh"\nbrew "pinentry-mac"\ncask "kitty"\n'
   fi
@@ -85,6 +84,8 @@ install_brew_packages() {
   log_info "Installing Homebrew packages..."
   # Installs only what is missing; without --no-upgrade, bundle also upgrades outdated packages
   brew bundle --no-upgrade --file=- <<<"$brewfile" || die "Homebrew package installation failed"
+  # chezmoi apply installed the Brewfile but skipped the fonts because brew was not installed yet
+  brew bundle --no-upgrade --file="$HOME/.config/fonts/Brewfile" || die "Font installation failed"
 }
 
 install_dev_tools() {
