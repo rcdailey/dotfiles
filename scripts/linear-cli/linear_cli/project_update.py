@@ -5,8 +5,7 @@ from __future__ import annotations
 import click
 
 from linear_cli._click import HelpfulGroup
-from linear_cli._errors import LinearError, die
-from linear_cli._graphql import MAX_PAGE, PAGE_INFO, execute, nested_nodes, paginate_limited
+from linear_cli._graphql import MAX_PAGE, PAGE_INFO, mutate, nested_nodes, paginate_limited
 from linear_cli._models import ProjectUpdate
 from linear_cli._queries import (
     PROJECT_UPDATE_CREATE_MUTATION,
@@ -32,16 +31,12 @@ def cli() -> None:
 )
 def list_updates(project_id_or_name: str | None, full: bool, limit: int) -> None:
     """List project updates. Omit project to list all recent workspace updates."""
-    try:
-        if project_id_or_name is None:
-            nodes, more = paginate_limited(
-                PROJECT_UPDATES_ALL_QUERY, {"first": MAX_PAGE}, ["projectUpdates"], limit
-            )
-        else:
-            nodes, more = _project_updates(project_id_or_name, limit)
-    except LinearError as exc:
-        die(str(exc))
-
+    if project_id_or_name is None:
+        nodes, more = paginate_limited(
+            PROJECT_UPDATES_ALL_QUERY, {"first": MAX_PAGE}, ["projectUpdates"], limit
+        )
+    else:
+        nodes, more = _project_updates(project_id_or_name, limit)
     if not nodes:
         click.echo("no project updates found")
         return
@@ -85,19 +80,12 @@ def _project_updates(project_ref: str, limit: int) -> tuple[list[dict], bool]:
 def add_update(project_id_or_name: str, body: str, health: str) -> None:
     """Create a project update."""
     project_id = resolve_project_id(project_id_or_name)
-
-    try:
-        data = execute(
-            PROJECT_UPDATE_CREATE_MUTATION,
-            {"input": {"projectId": project_id, "body": body, "health": health}},
-        )
-    except LinearError as exc:
-        die(str(exc))
-
-    result = data.get("projectUpdateCreate") or {}
-    if not result.get("success"):
-        die("project update creation failed")
-
+    result = mutate(
+        PROJECT_UPDATE_CREATE_MUTATION,
+        {"input": {"projectId": project_id, "body": body, "health": health}},
+        "projectUpdateCreate",
+        "project update creation failed",
+    )
     update = result.get("projectUpdate") or {}
     click.echo(f"created: {update.get('id')}")
     click.echo(f"health:  {update.get('health')}")

@@ -5,8 +5,8 @@ from __future__ import annotations
 import click
 
 from linear_cli._click import HelpfulGroup
-from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute
+from linear_cli._errors import LinearError
+from linear_cli._graphql import execute, mutate
 from linear_cli._models import Attachment
 from linear_cli._queries import (
     ATTACHMENT_CREATE_MUTATION,
@@ -24,14 +24,9 @@ def cli() -> None:
 @click.argument("issue_id")
 def list_links(issue_id: str) -> None:
     """List URL links on an issue."""
-    try:
-        data = execute(ATTACHMENTS_QUERY, {"id": issue_id})
-    except LinearError as exc:
-        die(str(exc))
-
-    issue = data.get("issue")
+    issue = execute(ATTACHMENTS_QUERY, {"id": issue_id}).get("issue")
     if not issue:
-        die(f"issue '{issue_id}' not found")
+        raise LinearError(f"issue '{issue_id}' not found")
 
     nodes = (issue.get("attachments") or {}).get("nodes", [])
     if not nodes:
@@ -55,15 +50,12 @@ def add_link(issue_id: str, url: str, title: str | None) -> None:
     if title:
         input_data["title"] = title
 
-    try:
-        data = execute(ATTACHMENT_CREATE_MUTATION, {"input": input_data})
-    except LinearError as exc:
-        die(str(exc))
-
-    result = data.get("attachmentCreate") or {}
-    if not result.get("success"):
-        die("link creation failed")
-
+    result = mutate(
+        ATTACHMENT_CREATE_MUTATION,
+        {"input": input_data},
+        "attachmentCreate",
+        "link creation failed",
+    )
     att = result.get("attachment") or {}
     label = att.get("title") or att.get("url", url)
     click.echo(f"link added: {label}")
@@ -73,13 +65,5 @@ def add_link(issue_id: str, url: str, title: str | None) -> None:
 @click.argument("link_id")
 def remove_link(link_id: str) -> None:
     """Remove a link by its ID."""
-    try:
-        data = execute(ATTACHMENT_DELETE_MUTATION, {"id": link_id})
-    except LinearError as exc:
-        die(str(exc))
-
-    result = data.get("attachmentDelete") or {}
-    if not result.get("success"):
-        die("link removal failed")
-
+    mutate(ATTACHMENT_DELETE_MUTATION, {"id": link_id}, "attachmentDelete", "link removal failed")
     click.echo(f"link removed: {link_id}")

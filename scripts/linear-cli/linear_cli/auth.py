@@ -18,7 +18,7 @@ from linear_cli._auth import (
 )
 from linear_cli._click import HelpfulGroup
 from linear_cli._config import LINEAR_BASE_URL, get_client_id
-from linear_cli._errors import LinearError, die
+from linear_cli._errors import LinearError
 from linear_cli._graphql import execute
 from linear_cli._queries import VIEWER_QUERY
 
@@ -57,7 +57,7 @@ def login(port: int, force_oauth: bool, force_api_key: bool) -> None:
     if use_oauth:
         client_id = get_client_id()
         if not client_id:
-            die("LINEAR_CLIENT_ID is not set; cannot use OAuth")
+            raise LinearError("LINEAR_CLIENT_ID is not set; cannot use OAuth")
         run_oauth_flow(client_id, port)
         try:
             data = execute(VIEWER_QUERY)
@@ -69,7 +69,7 @@ def login(port: int, force_oauth: bool, force_api_key: bool) -> None:
         key = click.prompt("Linear API key", hide_input=True)
         email = _validate_api_key(key)
         if email is None:
-            die("API key validation failed; check the key and try again")
+            raise LinearError("API key validation failed; check the key and try again")
         save_api_key(key)
         click.echo(f"Authenticated as {email}")
 

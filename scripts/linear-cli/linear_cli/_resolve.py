@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from linear_cli._errors import LinearError, die
+from linear_cli._errors import LinearError
 from linear_cli._graphql import execute
 
 _UUID_RE = re.compile(
@@ -71,8 +71,9 @@ class Batch:
     """One GraphQL query assembled from independent aliased fields.
 
     ``add`` registers a field and returns its alias; ``run`` sends the query once and stores the
-    response in ``data``. The lookup helpers return getters that read ``data`` and die with the
-    command's not-found message, so callers register everything first, call ``run``, then read.
+    response in ``data``. The lookup helpers return getters that read ``data`` and raise
+    LinearError with the command's not-found message, so callers register everything first, call
+    ``run``, then read.
     """
 
     def __init__(self) -> None:
@@ -97,15 +98,12 @@ class Batch:
         return alias
 
     def run(self) -> dict:
-        """Send every registered field in one request; dies on API errors."""
+        """Send every registered field in one request."""
         if not self._fields:
             return self.data
         decls = f"({', '.join(self._decls)})" if self._decls else ""
         query = f"query{decls} {{\n  " + "\n  ".join(self._fields) + "\n}"
-        try:
-            self.data = execute(query, self._variables or None)
-        except LinearError as exc:
-            die(str(exc))
+        self.data = execute(query, self._variables or None)
         return self.data
 
     def nodes(self, alias: str) -> list[dict]:
@@ -116,7 +114,7 @@ class Batch:
         def get() -> str:
             nodes = self.nodes(alias)
             if not nodes:
-                die(missing)
+                raise LinearError(missing)
             return nodes[0]["id"]
 
         return get
@@ -135,7 +133,7 @@ class Batch:
         def get() -> dict:
             nodes = self.nodes(alias)
             if not nodes:
-                die(f"team '{key}' not found")
+                raise LinearError(f"team '{key}' not found")
             return nodes[0]
 
         return get
@@ -158,7 +156,7 @@ class Batch:
         def get() -> dict:
             nodes = self.nodes(alias)
             if not nodes:
-                die(f"project '{ref}' not found")
+                raise LinearError(f"project '{ref}' not found")
             return nodes[0]
 
         return get
@@ -194,7 +192,7 @@ class Batch:
                 n["id"] for n in self.nodes(alias) if (n.get("name") or "").lower() == wanted
             ]
             if not matches:
-                die(f"project status '{name}' not found")
+                raise LinearError(f"project status '{name}' not found")
             return matches[0]
 
         return get
@@ -224,7 +222,7 @@ class Batch:
         def get() -> dict:
             nodes = self.nodes(alias)
             if not nodes:
-                die(f"milestone '{name}' not found in project")
+                raise LinearError(f"milestone '{name}' not found in project")
             return nodes[0]
 
         return get
@@ -243,10 +241,12 @@ class Batch:
         def get() -> tuple[str, str]:
             nodes = self.nodes(alias)
             if not nodes:
-                die(f"milestone '{name}' not found")
+                raise LinearError(f"milestone '{name}' not found")
             if len(nodes) > 1:
                 names = sorted((n.get("project") or {}).get("name") or "?" for n in nodes)
-                die(f"milestone '{name}' exists in projects: {', '.join(names)}; pass --project")
+                raise LinearError(
+                    f"milestone '{name}' exists in projects: {', '.join(names)}; pass --project"
+                )
             node = nodes[0]
             return (node.get("project") or {})["id"], node["id"]
 
@@ -270,7 +270,7 @@ class Batch:
         def get() -> dict:
             node = self.data.get(alias)
             if not node:
-                die(f"issue '{ref}' not found")
+                raise LinearError(f"issue '{ref}' not found")
             return node
 
         return get
@@ -288,7 +288,7 @@ class Batch:
             def get_viewer() -> str:
                 uid = (self.data.get(alias) or {}).get("id")
                 if not uid:
-                    die("could not resolve viewer id")
+                    raise LinearError("could not resolve viewer id")
                 return uid
 
             return get_viewer
@@ -300,10 +300,10 @@ class Batch:
         def get() -> str:
             nodes = self.nodes(alias)
             if not nodes:
-                die(f"user '{ref}' not found")
+                raise LinearError(f"user '{ref}' not found")
             if len(nodes) > 1:
                 matches = ", ".join(f"{n.get('name')} <{n.get('email')}>" for n in nodes)
-                die(f"user '{ref}' matches several users: {matches}; pass an email")
+                raise LinearError(f"user '{ref}' matches several users: {matches}; pass an email")
             return nodes[0]["id"]
 
         return get

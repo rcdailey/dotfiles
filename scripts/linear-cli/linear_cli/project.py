@@ -9,8 +9,8 @@ from typing import Any
 import click
 
 from linear_cli._click import HelpfulGroup
-from linear_cli._errors import LinearError, die
-from linear_cli._graphql import execute, nested_nodes, paginate
+from linear_cli._errors import LinearError
+from linear_cli._graphql import mutate, nested_nodes, paginate
 from linear_cli._models import Issue, Project, ProjectUpdate
 from linear_cli._queries import (
     PROJECT_CREATE_MUTATION,
@@ -131,11 +131,7 @@ def list_projects(team_key: str | None, lead: str | None) -> None:
         get_team()
         first_page = batch.data.get(alias) or {}
 
-    try:
-        nodes = paginate(PROJECTS_QUERY, variables, ["projects"], first_page=first_page)
-    except LinearError as exc:
-        die(str(exc))
-
+    nodes = paginate(PROJECTS_QUERY, variables, ["projects"], first_page=first_page)
     if not nodes:
         click.echo("no projects found")
         return
@@ -159,20 +155,14 @@ def view_project(id_or_name: str, full: bool, show_all: bool) -> None:
     get_project = batch.project_node(id_or_name, PROJECT_FIELDS)
     batch.run()
     node = get_project()
-    try:
-        proj = _with_all_pages(Project.from_graphql(node), node)
-    except LinearError as exc:
-        die(str(exc))
+    proj = _with_all_pages(Project.from_graphql(node), node)
     _echo_project_details(proj)
-    try:
-        issue_nodes = paginate(
-            PROJECT_ISSUES_QUERY,
-            {"id": proj.id, "first": _ISSUE_PAGE},
-            ["project", "issues"],
-            first_page=proj.issues_page,
-        )
-    except LinearError as exc:
-        die(str(exc))
+    issue_nodes = paginate(
+        PROJECT_ISSUES_QUERY,
+        {"id": proj.id, "first": _ISSUE_PAGE},
+        ["project", "issues"],
+        first_page=proj.issues_page,
+    )
     _echo_milestone_groups(proj, issue_nodes, show_all)
     if proj.project_updates:
         click.echo("")
@@ -248,13 +238,9 @@ def create_project(
     if target_date:
         input_data["targetDate"] = target_date
 
-    try:
-        data = execute(PROJECT_CREATE_MUTATION, {"input": input_data})
-    except LinearError as exc:
-        die(str(exc))
-    result = data.get("projectCreate") or {}
-    if not result.get("success"):
-        die("project creation failed")
+    result = mutate(
+        PROJECT_CREATE_MUTATION, {"input": input_data}, "projectCreate", "project creation failed"
+    )
     project = result.get("project") or {}
     click.echo(f"created project: {project.get('name', name)}")
     click.echo(project.get("url"))
@@ -297,7 +283,7 @@ def update_project(id_or_name: str, **options: Any) -> None:
         input_data["leadId"] = None
     lead_by_name = opts.lead is not None and not is_none(opts.lead)
     if not input_data and not opts.state_name and not lead_by_name:
-        die("no updates specified")
+        raise LinearError("no updates specified")
 
     batch = Batch()
     get_project = None if is_uuid(id_or_name) else batch.project_id(id_or_name)
@@ -309,15 +295,11 @@ def update_project(id_or_name: str, **options: Any) -> None:
         input_data["statusId"] = get_status()
     if get_lead:
         input_data["leadId"] = get_lead()
-    try:
-        data = execute(
-            PROJECT_UPDATE_MUTATION,
-            {"id": project_id, "input": input_data},
-        )
-    except LinearError as exc:
-        die(str(exc))
-    result = data.get("projectUpdate") or {}
-    if not result.get("success"):
-        die("project update failed")
+    result = mutate(
+        PROJECT_UPDATE_MUTATION,
+        {"id": project_id, "input": input_data},
+        "projectUpdate",
+        "project update failed",
+    )
     project = result.get("project") or {}
     click.echo(f"updated project: {project.get('name', id_or_name)}")

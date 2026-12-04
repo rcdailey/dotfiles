@@ -7,7 +7,7 @@ import sys
 
 import click
 
-from linear_cli._errors import LinearError, die
+from linear_cli._errors import LinearError
 from linear_cli._graphql import execute
 
 
@@ -32,7 +32,7 @@ def cli(query: str, variables: tuple[str, ...]) -> None:
     parsed_vars: dict = {}
     for v in variables:
         if "=" not in v:
-            die(f"invalid variable format '{v}'; expected key=value")
+            raise LinearError(f"invalid variable format '{v}'; expected key=value")
         key, raw = v.split("=", 1)
         try:
             parsed_vars[key] = json.loads(raw)
@@ -42,9 +42,5 @@ def cli(query: str, variables: tuple[str, ...]) -> None:
     if query == "-":
         query = sys.stdin.read()
 
-    try:
-        data = execute(query, parsed_vars or None)
-    except LinearError as exc:
-        die(str(exc))
-
+    data = execute(query, parsed_vars or None)
     click.echo(json.dumps(data, indent=2))

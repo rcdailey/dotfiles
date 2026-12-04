@@ -1,16 +1,11 @@
-"""Error types and fatal exit helper."""
+"""The CLI's failure type."""
 
 from __future__ import annotations
 
-import sys
-from typing import NoReturn
-
 
 class LinearError(Exception):
-    """Linear API operation failure."""
+    """A failed Linear operation or lookup; the message is shown as ``error: <message>``.
 
-
-def die(message: str) -> NoReturn:
-    """Print error to stderr and exit."""
-    print(f"error: {message}", file=sys.stderr)
-    sys.exit(1)
+    Commands raise it and let the root command group report it and exit 1 (see
+    ``_click.HelpfulGroup``). Only commands that report each item's failure separately catch it.
+    """
