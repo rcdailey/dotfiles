@@ -198,7 +198,8 @@ Cleanup, after fetching:
   plan should have settled it, call it a planning miss and state why planning did not find it.
 - Small, settled changes need no separate plan.
 - A request to act authorizes every step it needs, including the tests, docs, and fixes it implies;
-  do not ask again. Stop only for a decision on user-visible behavior, public contracts, or data
+  do not ask again. Approving a plan is a request to act on all of it, however the planning was
+  requested. Stop only for a decision on user-visible behavior, public contracts, or data
   survival that the request, plan, tickets, and prior answers leave open; for an action that needs
   explicit authorization (commit, push, destructive or external effects); for a question another
   section requires (worktree choice, audit gaps); for a review stop a loaded skill or the plan
@@ -222,7 +223,6 @@ Cleanup, after fetching:
 - Workstream commits: approving a multi-workstream plan authorizes one commit per workstream. When
   a workstream passes its targeted checks, commit it and start the next one without stopping. An
   explicit user instruction to batch workstreams or hold commits overrides this.
-- Start a fresh session when the full implementation history adds more context than value.
 - When a user-maintained CLI cannot answer the current need, or a subagent reports such a gap,
   extend its source as part of the task, then use the extended command. MUST NOT work around the gap
   with raw data access or one-off scripts.

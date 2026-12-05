@@ -46,7 +46,8 @@ A nonzero exit without that line is a tool failure: report it; do not treat it a
   scope, boundaries, and work. Answer questions and discussion in chat, never in the plan. Rerun the
   review only when the plan changed or approval can proceed; when discussion remains open, answer
   and stop.
-- After approval, implement under Implementation scope with the approved plan file and notes.
+- After approval, start implementing in the same turn under Implementation scope, with the approved
+  plan file and notes.
 
 ## Discovery
 
@@ -61,7 +62,8 @@ it, or record with the slice why it cannot hold the case. If evidence contradict
 decision, report the conflict and resolve it in the interview; do not silently narrow the outcome.
 
 Discovery ends with the open decisions: choices the request, settled answers, and evidence leave
-unsettled that the plan's human part would state (see Interview).
+unsettled that the plan's human part would state (see Interview), plus the workspace choice when
+Worktree branches leaves more than one option.
 
 ## Interview
 
@@ -110,6 +112,7 @@ implementation.
 Include only what implementation requires without rediscovering the design:
 
 - Objective, scope, non-goals, settled decisions, and invariants.
+- The settled workspace (Worktree branches).
 - Source, migration, generated, and test touchpoints as file and symbol names.
 - Contract graph, dependency order, and each product decision's owning contract and consumers.
 - Ordered workstreams of slices with observable acceptance and named tests or commands.
