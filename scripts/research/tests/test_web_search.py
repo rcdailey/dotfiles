@@ -186,13 +186,16 @@ class LocalFetchTest(_Session):
         self.assertNotIn("does not exist", result.output)
         extract.assert_called_once()
 
-    def test_missing_page_error_shows_the_page_title(self) -> None:
+    def test_empty_search_is_not_reported_as_a_missing_page(self) -> None:
         page = "<html><title>xprt_state - search results</title><body>No results</body></html>"
         result, extract = self.fetch(
-            f"https://lore.example/{uuid.uuid4()}", lambda browser: _Response(404, page)
+            f"https://lore.example/{uuid.uuid4()}/?q=xprt_state",
+            lambda browser: _Response(404, page),
         )
         self.assertEqual(result.exit_code, 1)
         self.assertIn("HTTP 404: page title 'xprt_state - search results'", result.output)
+        self.assertIn("change the query", result.output)
+        self.assertNotIn("does not exist", result.output)
         extract.assert_not_called()
 
     def test_remote_404_after_a_challenge_is_unreachable(self) -> None:
