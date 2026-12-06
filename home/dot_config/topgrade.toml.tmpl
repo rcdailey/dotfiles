@@ -15,10 +15,9 @@ sudo_loop = true
 # firmware) finish while the cache is still warm
 last = ["brew_formula", "brew_cask"]
 
-# topgrade itself is managed by mise
-no_self_update = true
-
 disable = [
+  # topgrade itself is managed by mise
+  "self_update",
   # pulls every local docker image, including pinned versions and test tags
   "containers",
   # managed by mise; self-update fails on mise-installed binary
