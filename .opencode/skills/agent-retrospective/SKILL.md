@@ -37,6 +37,10 @@ says otherwise. Run independent searches in parallel. Collect:
 - **Recurring tool errors:** `tools --status error` without `--roots` so subagents count; group by
   error. Permission denials, invalid tool names or arguments, and repeated failed fetches point at
   permissions, tool descriptions, or prompts.
+- **Rejections from checking tools:** tools that validate agent output (closing reports, gates)
+  return rejections with completed status, so the error search misses them. Read their output with
+  `tools --name <tool> --output` without `--roots` so subagents count, and check each rejection
+  against what the agent actually did; a rejection of valid work is a tool bug.
 - **Reply shape:** `replies --json` piped into jq, for length, labels, and how turns end.
 
 ## 2. Causes
