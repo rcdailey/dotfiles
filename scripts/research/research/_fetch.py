@@ -18,6 +18,12 @@ from research._browser import fetch_with_browser
 _TIMEOUT = 15.0
 _RETRY_DELAY = 1.5  # seconds before retry attempt
 
+# Identifies this tool honestly when a site challenges browser-like clients. Anubis (used by
+# kernel.org and many other open-source hosts) challenges only User-Agents containing "Mozilla"
+# and lets other low-harm clients through, but denies an empty User-Agent; lore.kernel.org also
+# rejects curl's default one. See https://anubis.techaro.lol/docs/design/how-anubis-works.
+_TOOL_USER_AGENT = "research/0.1 (+https://github.com/rcdailey/dotfiles)"
+
 # Content-Type prefixes that indicate a binary/file response, not a web page.
 _FILE_CONTENT_TYPES = (
     "application/pdf",
@@ -131,6 +137,27 @@ def _is_challenge_page(text: str) -> bool:
     return any(marker in lower for marker in _CHALLENGE_BODY_MARKERS)
 
 
+def _is_html_challenge(response: object) -> bool:
+    media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    return media_type == "text/html" and _is_challenge_page(response.text)
+
+
+def _refetch_as_tool(url: str) -> object | None:
+    """Refetch a challenged page as a self-identified non-browser client.
+
+    Returns None when that request is blocked too, leaving the browser fallback to the caller;
+    a missing page still raises, since no other client can recover it.
+    """
+    click.echo("[challenge page detected; retrying with a non-browser User-Agent]", err=True)
+    try:
+        response = fetch_response(url, as_browser=False)
+    except FetchError as e:
+        if e.page_missing:
+            raise
+        return None
+    return None if _is_html_challenge(response) else response
+
+
 def _rate_limit_wait(response: object) -> float | None:
     """Seconds a 429 response asks the client to wait, when short enough to honor."""
     if response.status_code != 429:
@@ -144,20 +171,27 @@ def _rate_limit_wait(response: object) -> float | None:
     return None
 
 
-def fetch_response(url: str) -> object:
+def fetch_response(url: str, *, as_browser: bool = True) -> object:
     """Fetch URL and return response; raises FetchError on failure.
+
+    By default presents Safari's TLS fingerprint and headers, which servers that reject
+    non-browser handshakes require; `as_browser=False` sends curl's own handshake with
+    `_TOOL_USER_AGENT` instead.
 
     Retries once after a short delay on timeout or HTTP 5xx, and after the
     server's requested wait on HTTP 429 when that wait is short. Other errors
     (4xx, connection refused) fail immediately.
     """
+    identity = (
+        {"impersonate": "safari"} if as_browser else {"headers": {"User-Agent": _TOOL_USER_AGENT}}
+    )
     for attempt in range(2):
         try:
             response = _http_get(
                 url,
-                impersonate="safari",
                 allow_redirects=True,
                 timeout=_TIMEOUT,
+                **identity,
             )
             if response.status_code >= 400:
                 if response.status_code >= 500 and attempt == 0:
@@ -194,8 +228,9 @@ def fetch_markdown(url: str) -> str:
     """Fetch a URL directly and extract content as clean markdown.
 
     Raises FetchError on network errors, non-HTML responses, or when
-    content extraction fails. Automatically retries with a headless browser
-    when the initial response looks like a bot-challenge page.
+    content extraction fails. When the response looks like a bot-challenge
+    page, retries as a self-identified non-browser client, then with a
+    headless browser.
     """
     # Imported here because the site handlers build on this module's fetch primitives.
     from research._reddit import fetch_thread, reddit_thread
@@ -207,6 +242,8 @@ def fetch_markdown(url: str) -> str:
         return fetch_post(*post)
 
     response = fetch_response(url)
+    if _is_html_challenge(response):
+        response = _refetch_as_tool(url) or response
 
     content_type = response.headers.get("content-type", "")
     if any(content_type.startswith(t) for t in _FILE_CONTENT_TYPES):
