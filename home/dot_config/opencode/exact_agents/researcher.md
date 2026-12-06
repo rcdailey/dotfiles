@@ -57,7 +57,8 @@ line is unanswered: return to Research while the stop rule allows it.
 
 Report every goal to `research_ledger`: `supported` only when its track is `complete`, otherwise a
 gap; `not_found` only when searches show the evidence does not exist, never for evidence found but
-unread. If it rejects the report, fix the named goals and call it again. Cite only URLs it lists.
+unread or a source you know of but did not try; return to Research for those while the stop rule
+allows it. If it rejects the report, fix the named goals and call it again. Cite only URLs it lists.
 Drop or re-source any claim whose only support is unlisted. Report every listed failure under
 Errors.
 
