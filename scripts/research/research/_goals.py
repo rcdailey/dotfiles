@@ -86,11 +86,17 @@ def record_seen(rendered_search: str) -> None:
 
 
 def unread_results() -> list[str]:
-    """Search-result URLs shown this session that no tool has read."""
+    """Search-result URLs shown this session that no tool has read, one per page."""
     key = _key("seen")
     seen = list(get_cache().get(key, [])) if key else []
-    read = {url_key(u) for u in get_sources()}
-    return [u for u in seen if url_key(u) not in read]
+    listed = {url_key(u) for u in get_sources()}
+    unread = []
+    for url in seen:
+        page = url_key(url)
+        if page not in listed:
+            listed.add(page)
+            unread.append(url)
+    return unread
 
 
 def check_report(report: list[dict]) -> list[str]:

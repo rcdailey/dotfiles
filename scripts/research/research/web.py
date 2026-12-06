@@ -34,7 +34,7 @@ from research._render import (
     truncate_output,
 )
 from research._search_results import format_search_results
-from research._source_ledger import record_source, record_visible_sources
+from research._source_ledger import is_visible, record_source, record_visible_sources
 
 DEFAULT_MAX_RESULTS = 10
 _PAGE_MISSING_ADVICE = (
@@ -61,14 +61,17 @@ def _emit_retrieved_output(
     offset: int,
     hint: str | None = None,
 ) -> None:
-    """Apply fetch output options and retain visible source URLs."""
-    source_urls = list(urls)
+    """Apply fetch output options and record sources.
+
+    The first URL names the page read and is recorded whenever the read matched; the rest (such as
+    the entries of a release list) are recorded only when the rendered output shows them.
+    """
+    primary_source, *listed_sources = urls
     total_len = len(content)
     selected = content[offset:] if offset > 0 else content
     output, matched = apply_find(selected, find, context) if find else (selected, True)
 
-    primary_source = source_urls[0] if source_urls else None
-    if primary_source and primary_source not in output:
+    if not is_visible(output, primary_source):
         output = f"Source: {primary_source}\n\n{output}"
     if offset > 0:
         page = f"[offset {offset}; total chars {total_len}]"
@@ -76,7 +79,8 @@ def _emit_retrieved_output(
 
     rendered = truncate_output(output, max_chars, hint)
     if matched:
-        record_visible_sources(rendered, source_urls)
+        record_source(primary_source)
+        record_visible_sources(rendered, listed_sources)
     click.echo(rendered, nl=False)
 
 
@@ -445,9 +449,11 @@ def fetch_cmd(
                 markdown = extract(url)
             except ParallelError as remote:
                 budget_refund(cache, base_url)
+                # Behind a bot challenge, Parallel's "not found" can mean it was refused too.
+                missing = remote.page_missing and not e.challenged
                 advice = (
                     _PAGE_MISSING_ADVICE
-                    if remote.page_missing
+                    if missing
                     else remote.advice or "record the page as unreachable"
                 )
                 click.echo(
