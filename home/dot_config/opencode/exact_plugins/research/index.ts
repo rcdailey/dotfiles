@@ -431,12 +431,12 @@ export const Research = {
         name: "research_ledger",
         description:
           "List citable sources and tool failures before the final response. Agents that " +
-          "recorded goals with research_plan must pass `report`: every goal as supported, " +
-          "citing URLs this session read " +
-          "(search results do not count), or as a gap: `not_found` after searching, or " +
-          "`out_of_budget`, allowed only once ordinary budget calls are spent. A rejection " +
-          "names what to fix and lists unread search results. On success returns the goal " +
-          "table, citable sources, and tool failures to report.",
+          "recorded goals with research_plan close by passing `report`: every goal as " +
+          "supported, citing URLs this session read (search results do not count), or as a " +
+          "gap: `not_found` after searching, or `out_of_budget`, allowed only once ordinary " +
+          "budget calls are spent. Without `report` it previews the goals and citable " +
+          "sources. A rejection names what to fix and lists unread search results. On " +
+          "success returns the goal table, citable sources, and tool failures to report.",
         input: {
           type: "object",
           properties: {

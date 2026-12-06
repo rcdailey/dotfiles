@@ -9,7 +9,7 @@ import click
 
 from research._ghapi import APIError, api, api_raw
 from research._render import DEFAULT_MAX_CHARS, truncate_output
-from research._source_ledger import record_source, record_visible_sources
+from research._source_ledger import record_sources, record_visible_sources
 from research.scout import cli
 from research.scout._common import die, github_url, parse_repo
 
@@ -43,7 +43,8 @@ def _render_orient(owner: str, repo: str, ref: str | None, brief: bool) -> None:
         die(f"failed to fetch repo metadata: {e}")
     resolved = ref or meta.get("default_branch") or "HEAD"
     source = github_url(owner, repo, "tree", resolved)
-    record_source(source)
+    # The overview reads the repository page itself, which callers cite by its bare URL.
+    record_sources([source, github_url(owner, repo)])
 
     click.echo("=== METADATA ===")
     for label, value in [

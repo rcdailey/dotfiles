@@ -273,6 +273,9 @@ def raw_github_to_blob(url: str) -> str:
     if not match:
         return url
     owner, repo, ref, path = match.groups()
+    # raw.githubusercontent.com/wiki/OWNER/REPO/PAGE.md serves a wiki page, which has no blob.
+    if owner.lower() == "wiki":
+        return url
     return f"https://github.com/{owner}/{repo}/blob/{ref}/{path}"
 
 

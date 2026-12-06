@@ -104,24 +104,30 @@ def _extract(html_text: str) -> str | None:
     )
 
 
-# Client errors that block this fetcher rather than mark the page missing; another crawler may
-# still get through.
-_ACCESS_BLOCK_STATUSES = (401, 403, 429)
+# Statuses that say the page does not exist. Other client errors (400 from an API that refuses
+# browsers, 401, 403) block this client, and another client may still get through.
+_MISSING_STATUSES = (404, 410)
+# Response bodies short enough to explain a client error, such as an API's JSON error message.
+_ERROR_BODY_TYPES = ("application/json", "text/plain")
+_ERROR_BODY_CHARS = 200
 
 
 class FetchError(Exception):
-    """HTTP fetch or content extraction failed; `status` is set for HTTP error responses."""
+    """HTTP fetch or content extraction failed.
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    `status` is set for HTTP error responses; `challenged` marks a fetch that ended on a
+    bot-challenge page, where another crawler's "not found" is not evidence the page is missing.
+    """
+
+    def __init__(self, message: str, status: int | None = None, challenged: bool = False) -> None:
         super().__init__(message)
         self.status = status
+        self.challenged = challenged
 
     @property
     def page_missing(self) -> bool:
         """The server says the page does not exist; another fetcher cannot recover it."""
-        if self.status is None or self.status in _ACCESS_BLOCK_STATUSES:
-            return False
-        return 400 <= self.status < 500
+        return self.status in _MISSING_STATUSES
 
 
 def _is_challenge_page(text: str) -> bool:
@@ -137,18 +143,32 @@ def _is_challenge_page(text: str) -> bool:
     return any(marker in lower for marker in _CHALLENGE_BODY_MARKERS)
 
 
+def is_challenge_markdown(markdown: str) -> bool:
+    """Return True if extracted markdown is a bot-challenge page rather than the page itself.
+
+    Judges only the first line, the page title in extracted output, because real pages also
+    mention captchas or Anubis in their body.
+    """
+    first_line = next((line for line in markdown.splitlines() if line.strip()), "")
+    title = first_line.lstrip("# ").lower()
+    return any(marker in title for marker in _CHALLENGE_TITLE_MARKERS)
+
+
+def _media_type(response: object) -> str:
+    return response.headers.get("content-type", "").split(";")[0].strip().lower()
+
+
 def _is_html_challenge(response: object) -> bool:
-    media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-    return media_type == "text/html" and _is_challenge_page(response.text)
+    return _media_type(response) == "text/html" and _is_challenge_page(response.text)
 
 
-def _refetch_as_tool(url: str) -> object | None:
-    """Refetch a challenged page as a self-identified non-browser client.
+def _refetch_as_tool(url: str, reason: str) -> object | None:
+    """Refetch a page that refused the browser identity, as a self-identified non-browser client.
 
-    Returns None when that request is blocked too, leaving the browser fallback to the caller;
+    Returns None when that request is blocked too, leaving the next fallback to the caller;
     a missing page still raises, since no other client can recover it.
     """
-    click.echo("[challenge page detected; retrying with a non-browser User-Agent]", err=True)
+    click.echo(f"[{reason}; retrying with a non-browser User-Agent]", err=True)
     try:
         response = fetch_response(url, as_browser=False)
     except FetchError as e:
@@ -169,6 +189,20 @@ def _rate_limit_wait(response: object) -> float | None:
             continue
         return wait + 1 if wait <= _MAX_RATE_LIMIT_WAIT else None
     return None
+
+
+def _http_error(response: object) -> str:
+    """Name the status with the server's own explanation: a short message body, or an HTML
+    page's title, which can show the error is a real page (a search with no results)."""
+    message = f"HTTP {response.status_code}"
+    if _media_type(response).startswith(_ERROR_BODY_TYPES):
+        detail = response.text
+    elif match := _TITLE_RE.search(response.text):
+        detail = f"page title {match.group(1).strip()!r}"
+    else:
+        return message
+    detail = " ".join(detail.split())[:_ERROR_BODY_CHARS]
+    return f"{message}: {detail}" if detail else message
 
 
 def fetch_response(url: str, *, as_browser: bool = True) -> object:
@@ -202,7 +236,11 @@ def fetch_response(url: str, *, as_browser: bool = True) -> object:
                     click.echo(f"[rate limited; retrying in {wait:.0f}s]", err=True)
                     time.sleep(wait)
                     continue
-                raise FetchError(f"HTTP {response.status_code}", response.status_code)
+                raise FetchError(
+                    _http_error(response),
+                    response.status_code,
+                    challenged=_is_html_challenge(response),
+                )
             return response
         except Timeout as e:
             if attempt == 0:
@@ -241,9 +279,17 @@ def fetch_markdown(url: str) -> str:
     if post := stackexchange_post(url):
         return fetch_post(*post)
 
-    response = fetch_response(url)
-    if _is_html_challenge(response):
-        response = _refetch_as_tool(url) or response
+    try:
+        response = fetch_response(url)
+        if _is_html_challenge(response):
+            response = _refetch_as_tool(url, "challenge page detected") or response
+    except FetchError as e:
+        refused = e.status is not None and 400 <= e.status < 500 and e.status != 429
+        if not refused or e.page_missing:
+            raise
+        response = _refetch_as_tool(url, f"HTTP {e.status}")
+        if response is None:
+            raise
 
     content_type = response.headers.get("content-type", "")
     if any(content_type.startswith(t) for t in _FILE_CONTENT_TYPES):
@@ -260,9 +306,9 @@ def fetch_markdown(url: str) -> str:
         try:
             html = fetch_with_browser(url)
         except Exception as e:
-            raise FetchError(f"browser fallback failed: {e}") from e
+            raise FetchError(f"browser fallback failed: {e}", challenged=True) from e
         if _is_challenge_page(html):
-            raise FetchError("browser fallback failed: still a challenge page")
+            raise FetchError("browser fallback failed: still a challenge page", challenged=True)
         markdown = _extract(html)
         if not markdown:
             raise FetchError("browser fallback failed: no content extracted")

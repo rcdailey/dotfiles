@@ -7,9 +7,14 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 _DISCOVERY_NOTICE = "[discovery only; fetch a URL before citing it]"
 
-# Query parameters that identify a visit or campaign, not a page.
-_TRACKING_PREFIXES = ("utm_", "probe", "fbclid", "gclid", "mc_")
+# Query parameters that identify a visit, campaign, or render request, not a page. WT. is
+# WebTrends (Microsoft's WT.mc_id), srsltid is Google's merchant-listing tag, and _rsc is a
+# Next.js server-component cache key.
+_TRACKING_PREFIXES = ("utm_", "probe", "fbclid", "gclid", "mc_", "wt.", "srsltid", "_rsc")
+_TRACKING_NAMES = {"trk"}
 _TRACKING_VALUES = {"source": "post_page"}  # Medium appends ?source=post_page-----...
+# Names too generic to drop everywhere, tracking only on these sites.
+_TRACKING_BY_HOST = {"nngroup.com": {"lm", "pt"}}
 
 # Mirrors of one page (bun.sh/guides/x and bun.com/guides/x, helm.sh/fr/docs/x and
 # helm.sh/docs/x) share nearly all the smaller excerpt's words even when the excerpts cover
@@ -43,14 +48,24 @@ def url_key(url: str) -> str:
     host = (parts.hostname or parts.netloc).lower().removeprefix("www.")
     if parts.port and (scheme, parts.port) not in (("http", 80), ("https", 443)):
         host = f"{host}:{parts.port}"
+    site_tracking = _TRACKING_BY_HOST.get(host, set())
     query = [
         (k, v)
-        for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if not k.lower().startswith(_TRACKING_PREFIXES)
-        and not v.startswith(_TRACKING_VALUES.get(k.lower(), "\0"))
+        # Malformed links such as page??utm_medium=x leave "?" at the start of the first name.
+        for k, v in ((k.lstrip("?"), v) for k, v in parse_qsl(parts.query, keep_blank_values=True))
+        if not _is_tracking(k.lower(), v, site_tracking)
     ]
     suffix = f"?{urlencode(sorted(query))}" if query else ""
     return f"{prefix}{host}{parts.path.rstrip('/')}{suffix}"
+
+
+def _is_tracking(name: str, value: str, site_tracking: set[str]) -> bool:
+    return (
+        name.startswith(_TRACKING_PREFIXES)
+        or name in _TRACKING_NAMES
+        or name in site_tracking
+        or value.startswith(_TRACKING_VALUES.get(name, "\0"))
+    )
 
 
 def clean_excerpt(text: str) -> str:

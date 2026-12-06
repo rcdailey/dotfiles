@@ -41,14 +41,19 @@ def _goal_table(goals: list[str], report: list[dict]) -> str:
     "--report",
     help='JSON list: {"goal": N, "status": "supported", "sources": [url]} or '
     '{"goal": N, "status": "gap", "kind": "not_found|out_of_budget", "reason": "..."}; '
-    "required once goals are recorded or required",
+    "required to close once goals are recorded or required; without it, previews what to report",
 )
 @click.pass_context
 def cli(ctx: click.Context, report: str | None) -> None:
-    """List citable sources and failures; with goals, first check each goal's reported outcome."""
+    """List citable sources and failures; with goals, first check each goal's reported outcome.
+
+    Without a report, a session with goals gets a preview instead: the goals to report and the
+    sources it may cite. The preview is not a failure, so it never reaches the error ledger.
+    """
     if report is None:
         if goals_required() or get_goals():
-            raise click.UsageError("--report is required: report every recorded goal")
+            _print_preview(ctx, get_goals())
+            return
         _print_sources_and_errors(ctx)
         return
     if get_session_id() is None:
@@ -80,6 +85,17 @@ def cli(ctx: click.Context, report: str | None) -> None:
 
     click.echo(f"## Goals\n\n{_goal_table(goals, entries)}\n")
     _print_sources_and_errors(ctx)
+
+
+def _print_preview(ctx: click.Context, goals: list[str]) -> None:
+    click.echo(
+        "No report given. To close, call research_ledger again with `report`, one entry per goal "
+        "below, citing only sources listed here.\n"
+    )
+    listed = "\n".join(f"{number}. {goal}" for number, goal in enumerate(goals, 1))
+    click.echo(f"Goals to report:\n\n{listed or 'none recorded'}\n")
+    click.echo("Citable sources:\n")
+    ctx.invoke(sources.cli)
 
 
 def _print_sources_and_errors(ctx: click.Context) -> None:

@@ -62,6 +62,20 @@ class SearchTest(_Session):
         self.assertEqual(result.output.count("Discovered:"), 6)
         self.assertIn("[3 duplicate or mirrored results hidden]", result.output)
 
+    def test_tracking_parameters_do_not_repeat_a_page(self) -> None:
+        result = self.search(
+            [
+                _result("https://www.nngroup.com/articles/polyhierarchy/", "A"),
+                _result("https://www.nngroup.com/articles/polyhierarchy?lm=x&pt=article", "B"),
+                _result("https://docs.example.com/plans??utm_medium=affiliate", "C"),
+                _result("https://docs.example.com/plans?%3Futm_medium=email", "D"),
+                _result("https://example.org/a?srsltid=AfmBOo", "E"),
+                _result("https://example.org/a?WT.mc_id=ms&trk=feed&_rsc=1x", "F"),
+            ]
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(result.output.count("Discovered:"), 3, result.output)
+
 
 class FetchFallbackTest(_Session):
     def fetch(self, local: object, remote: object) -> object:
@@ -106,6 +120,100 @@ class FetchFallbackTest(_Session):
         result, extract = self.fetch(FetchError("HTTP 404", 404), ["unused"])
         self.assertEqual(result.exit_code, 1)
         extract.assert_not_called()
+
+    def test_remote_challenge_page_is_unreachable_not_content(self) -> None:
+        challenge = "# Making sure you're not a bot!\n\nLoading...\n\nProtected by Anubis."
+        extracted = {"results": [{"full_content": challenge}]}
+        with (
+            mock.patch("research.web.fetch_markdown", side_effect=FetchError("timeout")),
+            mock.patch("research._parallel._post", return_value=extracted),
+        ):
+            result = self.invoke("web", "fetch", "--", f"https://example.com/{uuid.uuid4()}")
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("record the page as unreachable", result.output)
+        self.assertNotIn("Loading...", result.output)
+        self.assertIn("No source URLs retrieved.", self.invoke("sources").output)
+
+
+class _Response:
+    """Stand-in for an HTTP response from the local fetcher's client."""
+
+    def __init__(self, status: int, text: str, content_type: str = "text/html") -> None:
+        self.status_code = status
+        self.text = text
+        self.headers = {"content-type": content_type}
+
+
+_CHALLENGE_HTML = "<html><title>Making sure you're not a bot!</title><body>Anubis</body></html>"
+
+
+class LocalFetchTest(_Session):
+    """Fetch outcomes decided by the local client, with Parallel Extract as the last resort."""
+
+    def fetch(self, url: str, responses: object, remote: object = None) -> tuple:
+        def http_get(_url: str, **kwargs: object) -> _Response:
+            return responses(browser="impersonate" in kwargs)
+
+        with (
+            mock.patch("research._fetch._http_get", side_effect=http_get),
+            mock.patch("research._fetch.fetch_with_browser", return_value=_CHALLENGE_HTML),
+            mock.patch("research._parallel.extract", side_effect=remote) as extract,
+        ):
+            result = self.invoke("web", "fetch", "--", url)
+        return result, extract
+
+    def test_client_error_retries_as_a_non_browser_client(self) -> None:
+        def responses(browser: bool) -> _Response:
+            if browser:
+                body = '{"error": "API calls must be invoked with an X-Requested-With header"}'
+                return _Response(400, body, "application/json")
+            return _Response(200, '{"name": "tzdata"}', "application/json")
+
+        result, extract = self.fetch(f"https://quay.example/{uuid.uuid4()}", responses)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn('"name": "tzdata"', result.output)
+        extract.assert_not_called()
+
+    def test_client_error_is_not_reported_as_a_missing_page(self) -> None:
+        body = '{"error": "API calls must be invoked with an X-Requested-With header"}'
+        result, extract = self.fetch(
+            f"https://quay.example/{uuid.uuid4()}",
+            lambda browser: _Response(400, body, "application/json"),
+            ParallelError("fetch failed: blocked"),
+        )
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("X-Requested-With", result.output)
+        self.assertNotIn("does not exist", result.output)
+        extract.assert_called_once()
+
+    def test_missing_page_error_shows_the_page_title(self) -> None:
+        page = "<html><title>xprt_state - search results</title><body>No results</body></html>"
+        result, extract = self.fetch(
+            f"https://lore.example/{uuid.uuid4()}", lambda browser: _Response(404, page)
+        )
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("HTTP 404: page title 'xprt_state - search results'", result.output)
+        extract.assert_not_called()
+
+    def test_remote_404_after_a_challenge_is_unreachable(self) -> None:
+        for status in (200, 403):
+            with self.subTest(status=status):
+                result, _ = self.fetch(
+                    f"https://lore.example/{uuid.uuid4()}",
+                    lambda browser, status=status: _Response(status, _CHALLENGE_HTML),
+                    ParallelError("fetch failed: http_error (HTTP 404)", page_missing=True),
+                )
+                self.assertEqual(result.exit_code, 1)
+                self.assertIn("record the page as unreachable", result.output)
+                self.assertNotIn("does not exist", result.output)
+
+    def test_raw_wiki_url_is_read_as_a_web_page(self) -> None:
+        url = f"https://raw.githubusercontent.com/wiki/acme/widget/{uuid.uuid4()}.md"
+        with mock.patch("research.scout._clone.ensure_repo") as clone:
+            result, _ = self.fetch(url, lambda browser: _Response(200, "# Home", "text/plain"))
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("# Home", result.output)
+        clone.assert_not_called()
 
 
 if __name__ == "__main__":

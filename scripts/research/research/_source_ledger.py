@@ -46,14 +46,15 @@ def record_sources(urls: Iterable[str]) -> None:
         cache.set(key, sources, expire=_EXPIRY_SECONDS)
 
 
+def is_visible(output: str, url: str) -> bool:
+    """Whether `url` appears whole in `output`, not only as the prefix of a longer URL such as
+    its own `#anchor` or `/tree/main`."""
+    return bool(re.search(rf"(?<![{_URL_CHARS}]){re.escape(url)}(?![{_URL_CHARS}])", output))
+
+
 def record_visible_sources(output: str, urls: Iterable[str]) -> None:
     """Record only source URLs present in rendered command output."""
-    visible = (
-        url
-        for url in urls
-        if re.search(rf"(?<![{_URL_CHARS}]){re.escape(url)}(?![{_URL_CHARS}])", output)
-    )
-    record_sources(visible)
+    record_sources(url for url in urls if is_visible(output, url))
 
 
 def get_sources() -> list[str]:

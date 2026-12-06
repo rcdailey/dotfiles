@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from curl_cffi import requests
 
+from research._fetch import is_challenge_markdown
 from research._secrets import SecretError, read_secret
 
 _BASE_URL = "https://api.parallel.ai/v1"
@@ -178,6 +179,11 @@ def extract(url: str) -> str:
         raise ParallelError(f"fetch failed: {detail}{suffix}", page_missing=status in (404, 410))
     for result in data.get("results") or []:
         text = (result.get("full_content") or "") if isinstance(result, dict) else ""
+        if is_challenge_markdown(text):
+            raise ParallelError(
+                "fetch failed: Parallel returned a bot-challenge page",
+                "record the page as unreachable",
+            )
         if text.strip():
             return text
     raise ParallelError("fetch failed: no content returned")
