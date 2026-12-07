@@ -1,10 +1,11 @@
-"""`issue update`: change one issue, or move several issues to a project or milestone."""
+"""`issue update`: change one issue, or move several to a project, milestone, or cycle."""
 
 from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -13,8 +14,8 @@ import click
 from linear_cli._edit_file import check_edit_file, read_edit_file
 from linear_cli._errors import LinearError
 from linear_cli._graphql import mutate
-from linear_cli._resolve import Batch, is_none
-from linear_cli.issue._options import USER_HELP, estimate_value
+from linear_cli._resolve import Batch, cycle_filter, is_none
+from linear_cli.issue._options import CYCLE_HELP, USER_HELP, estimate_value
 from linear_cli.issue._placement import register_placement
 
 _UPDATE_MUTATION = """
@@ -22,6 +23,8 @@ mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
   issueUpdate(id: $id, input: $input) { success issue { identifier title } }
 }
 """
+# Selected under an issue's team: the cycles matching $cycles, a CycleFilter.
+_TEAM_CYCLES = "cycles(filter: $cycles, first: 1) { nodes { id } }"
 
 
 @dataclass(frozen=True)
@@ -40,9 +43,18 @@ class _UpdateOptions:
     parent_id: str | None
     project_name: str | None
     milestone_name: str | None
+    cycle: str | None
+
+    def resolves_cycle(self) -> bool:
+        """Return whether --cycle names a cycle to look up, rather than 'none' or nothing."""
+        return self.cycle is not None and not is_none(self.cycle)
+
+    def has_batch_fields(self) -> bool:
+        """Return whether any option that several issues accept is set."""
+        return any(v is not None for v in (self.project_name, self.milestone_name, self.cycle))
 
     def has_single_issue_fields(self) -> bool:
-        """Return whether any option other than --project and --milestone is set."""
+        """Return whether any option other than --project, --milestone, and --cycle is set."""
         values = (
             self.title,
             self.description,
@@ -93,17 +105,20 @@ class _UpdateOptions:
         "or 'none' to remove."
     ),
 )
+@click.option(
+    "--cycle", default=None, help=f"Cycle in each issue's team: {CYCLE_HELP}; or 'none' to remove."
+)
 def update(issue_ids: tuple[str, ...], **options: Any) -> None:
-    """Update issues; several IDs accept only --project and --milestone."""
+    """Update issues; several IDs accept only --project, --milestone, and --cycle."""
     opts = _UpdateOptions(**options)
     if opts.edit_path and (opts.title is not None or opts.description is not None):
         raise click.UsageError("--from-file cannot be combined with --title or --description")
     if len(issue_ids) == 1:
         _update_one(issue_ids[0], opts)
         return
-    if opts.has_single_issue_fields() or not (opts.project_name or opts.milestone_name):
-        raise click.UsageError("multiple issues support only --project and --milestone")
-    _update_many(issue_ids, opts.project_name, opts.milestone_name)
+    if opts.has_single_issue_fields() or not opts.has_batch_fields():
+        raise click.UsageError("multiple issues support only --project, --milestone, and --cycle")
+    _update_many(issue_ids, opts)
 
 
 def _update_one(issue_ref: str, opts: _UpdateOptions) -> None:
@@ -125,6 +140,7 @@ def _update_one(issue_ref: str, opts: _UpdateOptions) -> None:
     cleared = {
         "assigneeId": is_none(opts.assignee),
         "parentId": is_none(opts.parent_id),
+        "cycleId": is_none(opts.cycle),
     }
     input_data: dict = {key: None for key, clear in cleared.items() if clear}
     if title:
@@ -144,6 +160,8 @@ def _update_one(issue_ref: str, opts: _UpdateOptions) -> None:
         check_edit_file(edit, issue_node["identifier"], issue_node["updatedAt"], "issue view")
     if opts.state_name:
         input_data["stateId"] = _issue_state_id(issue_node, opts.state_name)
+    if opts.resolves_cycle():
+        input_data["cycleId"] = _issue_cycle_id(issue_node, opts.cycle)
     if get_assignee:
         input_data["assigneeId"] = get_assignee()
     input_data.update(
@@ -164,16 +182,22 @@ def _register_issue_context(
 ) -> Callable[[], dict] | None:
     """Register the issue fields an update needs, or nothing when it needs none.
 
-    State and milestone names resolve through the issue's own team and project, nested in the
-    same lookup request, so the issue is never fetched on its own.
+    State, cycle, and milestone names resolve through the issue's own team and project, nested in
+    the same lookup request, so the issue is never fetched on its own.
     """
     fields = []
+    team_fields = []
     variables: dict[str, tuple[str, Any]] = {}
     if with_version:
         fields.append("identifier updatedAt")
     if opts.state_name:
-        fields.append("team { states(filter: $states) { nodes { id } } }")
+        team_fields.append("states(filter: $states) { nodes { id } }")
         variables["states"] = ("WorkflowStateFilter", {"name": {"eqIgnoreCase": opts.state_name}})
+    if opts.resolves_cycle():
+        team_fields.append(_TEAM_CYCLES)
+        variables["cycles"] = _cycles_variable(opts.cycle)
+    if team_fields:
+        fields.append(f"team {{ {' '.join(team_fields)} }}")
     if opts.milestone_name and not is_none(opts.milestone_name) and not opts.project_name:
         fields.append("project { id projectMilestones(filter: $milestones) { nodes { id } } }")
         variables["milestones"] = (
@@ -193,6 +217,19 @@ def _issue_state_id(issue_node: dict, state_name: str) -> str:
     return states[0]["id"]
 
 
+def _cycles_variable(cycle: str | None) -> tuple[str, Any]:
+    """Return the $cycles variable that ``_TEAM_CYCLES`` filters the issue's team cycles by."""
+    return ("CycleFilter", cycle_filter(cycle or ""))
+
+
+def _issue_cycle_id(issue_node: dict, cycle: str | None) -> str:
+    """Return the cycle matched within the issue's team; fails when the team has no such cycle."""
+    cycles = ((issue_node.get("team") or {}).get("cycles") or {}).get("nodes", [])
+    if not cycles:
+        raise LinearError(f"cycle '{cycle}' not found in the issue's team")
+    return cycles[0]["id"]
+
+
 def _label_delta(added: list[str], removed: list[str]) -> dict:
     """Return label delta fields; they leave labels the command does not name untouched."""
     delta: dict = {}
@@ -210,20 +247,29 @@ def _update_issue(issue_ref: str, input_data: dict) -> dict:
     return result.get("issue") or {}
 
 
-def _update_many(
-    issue_refs: tuple[str, ...], project_name: str | None, milestone_name: str | None
-) -> None:
+def _update_many(issue_refs: tuple[str, ...], opts: _UpdateOptions) -> None:
     """Move several issues with one lookup and one mutation request.
 
     A milestone name without --project must be unique in the workspace and also sets its
-    project. Linear applies a mutation document atomically, so one bad reference rejects every
-    aliased update. Only then does each issue get its own request, so valid issues still move and
-    each failure is reported separately.
+    project. A cycle resolves within each issue's own team, so issues of different teams get
+    their own team's cycle. Linear fails a whole request on one bad issue reference, in a lookup
+    or in an atomic mutation document. Only then does each issue get its own requests, so valid
+    issues still move and each failure is reported separately.
     """
-    batch = Batch()
-    get_placement = register_placement(batch, project_name, milestone_name)
-    batch.run()
-    update_input = get_placement(None)
+    get_placement, cycle_getters = _resolve_many(issue_refs, opts)
+    shared = get_placement(None)
+    if is_none(opts.cycle):
+        shared["cycleId"] = None
+    inputs: dict[str, dict] = {}
+    failed = False
+    for ref in issue_refs:
+        try:
+            cycle = {"cycleId": cycle_getters[ref]()} if ref in cycle_getters else {}
+        except LinearError as exc:
+            click.echo(f"error: {ref}: {exc}", err=True)
+            failed = True
+            continue
+        inputs[ref] = {**shared, **cycle}
 
     mutation = Batch("mutation")
     aliases = [
@@ -231,7 +277,7 @@ def _update_many(
             "issueUpdate(id: $id, input: $input) { success issue { identifier title } }",
             {"id": ("String!", ref), "input": ("IssueUpdateInput!", update_input)},
         )
-        for ref in issue_refs
+        for ref, update_input in inputs.items()
     ]
     # One bad reference rejects the whole document; the per-issue pass below reports it.
     with contextlib.suppress(LinearError):
@@ -240,16 +286,57 @@ def _update_many(
         for alias in aliases:
             issue = (mutation.data.get(alias) or {}).get("issue") or {}
             click.echo(f"updated {issue.get('identifier')}  {issue.get('title')}")
-        return
-
-    failed = False
-    for ref in issue_refs:
-        try:
-            issue = _update_issue(ref, update_input)
-        except LinearError as exc:
-            click.echo(f"error: {ref}: {exc}", err=True)
-            failed = True
-            continue
-        click.echo(f"updated {issue.get('identifier')}  {issue.get('title')}")
+    else:
+        for ref, update_input in inputs.items():
+            try:
+                issue = _update_issue(ref, update_input)
+            except LinearError as exc:
+                click.echo(f"error: {ref}: {exc}", err=True)
+                failed = True
+                continue
+            click.echo(f"updated {issue.get('identifier')}  {issue.get('title')}")
     if failed:
         raise SystemExit(1)
+
+
+def _resolve_many(
+    issue_refs: tuple[str, ...], opts: _UpdateOptions
+) -> tuple[Callable[[dict | None], dict], dict[str, Callable[[], str]]]:
+    """Resolve placement names and each issue's cycle; return their getters.
+
+    Every lookup shares one request. When it fails and issues were part of it, the placement
+    lookup runs alone, so a bad project or milestone still fails the command, and each issue's
+    cycle is looked up on its own, so its getter raises only that issue's error.
+    """
+    batch = Batch()
+    get_placement = register_placement(batch, opts.project_name, opts.milestone_name)
+    if not opts.resolves_cycle():
+        batch.run()
+        return get_placement, {}
+    getters: dict[str, Callable[[], str]] = {
+        ref: _register_issue_cycle(batch, ref, opts.cycle) for ref in issue_refs
+    }
+    try:
+        batch.run()
+    except LinearError:
+        batch = Batch()
+        get_placement = register_placement(batch, opts.project_name, opts.milestone_name)
+        batch.run()
+        getters = {ref: partial(_issue_cycle_alone, ref, opts.cycle) for ref in issue_refs}
+    return get_placement, getters
+
+
+def _register_issue_cycle(batch: Batch, issue_ref: str, cycle: str | None) -> Callable[[], str]:
+    """Register a lookup of the cycle matching ``cycle`` in the issue's team."""
+    get_issue = batch.issue(
+        issue_ref, f"id team {{ {_TEAM_CYCLES} }}", {"cycles": _cycles_variable(cycle)}
+    )
+    return lambda: _issue_cycle_id(get_issue(), cycle)
+
+
+def _issue_cycle_alone(issue_ref: str, cycle: str | None) -> str:
+    """Look up one issue's cycle in its own request."""
+    batch = Batch()
+    get_cycle = _register_issue_cycle(batch, issue_ref, cycle)
+    batch.run()
+    return get_cycle()

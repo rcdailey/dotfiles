@@ -7,6 +7,7 @@ import click
 from linear_cli._resolve import is_none
 
 USER_HELP = "user name, email, UUID, or 'me'"
+CYCLE_HELP = "'active', 'previous', or a cycle number"
 
 
 def estimate_value(raw: str) -> float | None:

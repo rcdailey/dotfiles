@@ -34,6 +34,32 @@ class Label:
 
 
 @dataclass
+class Cycle:
+    """Linear cycle: one of a team's numbered, fixed-length work periods.
+
+    ``starts_at`` and ``ends_at`` are UTC timestamps; ``ends_at`` is the moment the cycle ends,
+    an exclusive bound. ``timezone`` is the owning team's IANA time zone, which Linear schedules
+    cycles in.
+    """
+
+    number: int
+    name: str | None
+    starts_at: str
+    ends_at: str
+    timezone: str | None
+
+    @classmethod
+    def from_graphql(cls, data: dict) -> Self:
+        return cls(
+            number=int(data["number"]),
+            name=data.get("name"),
+            starts_at=data["startsAt"],
+            ends_at=data["endsAt"],
+            timezone=(data.get("team") or {}).get("timezone"),
+        )
+
+
+@dataclass
 class Issue:
     """Linear issue."""
 
@@ -59,6 +85,7 @@ class Issue:
     project_name: str | None = None
     project_state: str | None = None
     milestone_name: str | None = None
+    cycle: Cycle | None = None
     documents: list[dict] = field(default_factory=list)
     # Work-order positions, lower first: sort_order is workspace-wide (every manually ordered
     # list); sub_issue_sort_order applies only among the parent's sub-issues.
@@ -76,6 +103,7 @@ class Issue:
         comment_nodes = (data.get("comments") or {}).get("nodes", [])
         project = data.get("project") or {}
         comment_count = len(comment_nodes)
+        cycle = data.get("cycle")
         return cls(
             id=data.get("id"),
             identifier=data.get("identifier"),
@@ -99,6 +127,7 @@ class Issue:
             project_name=project.get("name"),
             project_state=project.get("state"),
             milestone_name=(data.get("projectMilestone") or {}).get("name"),
+            cycle=Cycle.from_graphql(cycle) if cycle else None,
             documents=(data.get("documents") or {}).get("nodes", []),
             sort_order=data.get("sortOrder"),
             sub_issue_sort_order=data.get("subIssueSortOrder"),

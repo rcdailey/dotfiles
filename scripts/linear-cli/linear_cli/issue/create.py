@@ -10,7 +10,7 @@ import click
 
 from linear_cli._errors import LinearError
 from linear_cli._resolve import Batch, team_filter
-from linear_cli.issue._options import USER_HELP
+from linear_cli.issue._options import CYCLE_HELP, USER_HELP
 from linear_cli.issue._placement import register_placement
 from linear_cli.relation import RELATION_TYPES, relation_input
 
@@ -30,6 +30,7 @@ class _CreateOptions:
     estimate: float | None
     project_name: str | None
     milestone_name: str | None
+    cycle: str | None
     relations: tuple[tuple[str, str], ...]
 
 
@@ -52,6 +53,7 @@ class _CreateOptions:
     default=None,
     help="Milestone name; --project needed only if the name is ambiguous.",
 )
+@click.option("--cycle", default=None, help=f"Cycle in --team: {CYCLE_HELP}.")
 @click.option(
     "--relation",
     "relations",
@@ -70,6 +72,7 @@ def create(**options: Any) -> None:
     get_state = (
         batch.state_id(opts.state_name, team_filter(opts.team_key)) if opts.state_name else None
     )
+    get_cycle = batch.cycle_id(opts.cycle, team_filter(opts.team_key)) if opts.cycle else None
     get_assignee = batch.user_id(opts.assignee) if opts.assignee else None
     label_getters = [batch.label_id(name) for name in opts.label_names]
     get_parent = batch.issue(opts.parent_id) if opts.parent_id else None
@@ -79,9 +82,12 @@ def create(**options: Any) -> None:
 
     # The issue ID is chosen here so relations can join the creation mutation document.
     issue_id = str(uuid.uuid4())
+    # The team resolves first so a missing team is reported rather than its missing state or cycle.
+    team_id = get_team()
     optional = {
         "description": opts.description or None,
         "stateId": get_state() if get_state else None,
+        "cycleId": get_cycle() if get_cycle else None,
         "assigneeId": get_assignee() if get_assignee else None,
         "labelIds": [get() for get in label_getters] or None,
         "parentId": get_parent()["id"] if get_parent else None,
@@ -90,7 +96,7 @@ def create(**options: Any) -> None:
     input_data: dict = {
         "id": issue_id,
         "title": opts.title,
-        "teamId": get_team(),
+        "teamId": team_id,
         "priority": opts.priority,
         **{key: value for key, value in optional.items() if value is not None},
         **get_placement(None),
