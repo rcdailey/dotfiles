@@ -696,6 +696,10 @@ When drafting emails, PR comments, issue responses, discussion posts, or any out
 behalf of the user, MUST match this profile. This profile overrides any conflicting guidance in the
 sections above.
 
+When the requesting instruction makes a project or product the subject instead of a person (for
+example, a status update meant to read the same whoever wrote it), follow the Write neutral prose
+rules with no personal pronouns; the authorship invariants' pronoun rules do not apply.
+
 ### Authorship invariants
 
 - Write as one person using `I`, `me`, and `my`.
