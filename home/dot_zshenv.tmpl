@@ -152,6 +152,9 @@ user_path=(
     # GOPATH defaults to ~/go. Skips `go env GOPATH` (~30 ms), so a GOPATH set only through
     # `go env -w` is not seen.
     "${GOPATH:-$HOME/go}/bin"
+    # pnpm's own global bin lookup; XDG_DATA_HOME (set above) overrides its per-OS defaults.
+    # `pnpm add -g` and `pnpm update -g` refuse to run while this is missing from PATH.
+    "${PNPM_HOME:-$XDG_DATA_HOME/pnpm}/bin"
     "$HOME/.local/bin"
     "$HOME/bin" # devbox doesn't include it by default
 )
