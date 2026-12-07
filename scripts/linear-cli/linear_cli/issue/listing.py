@@ -13,8 +13,15 @@ from linear_cli._graphql import MAX_PAGE, paginate
 from linear_cli._models import Issue
 from linear_cli._queries import ISSUE_CONNECTION, ISSUES_QUERY
 from linear_cli._render import echo_issue_summary
-from linear_cli._resolve import Batch, is_none, project_filter, team_filter, user_filter
-from linear_cli.issue._options import USER_HELP, estimate_value
+from linear_cli._resolve import (
+    Batch,
+    cycle_filter,
+    is_none,
+    project_filter,
+    team_filter,
+    user_filter,
+)
+from linear_cli.issue._options import CYCLE_HELP, USER_HELP, estimate_value
 
 _SEARCH_QUERY = f"""
 query SearchIssues($term: String!, $filter: IssueFilter, $first: Int, $after: String) {{
@@ -65,9 +72,7 @@ def _filter_options(func: Callable) -> Callable:
         ),
         click.option("--creator", default=None, help=f"Creator: {USER_HELP}."),
         click.option("--label", default=None, help="Label name to filter by."),
-        click.option(
-            "--cycle", default=None, type=str, help="Cycle: 'active', 'previous', or number."
-        ),
+        click.option("--cycle", default=None, help=f"Cycle: {CYCLE_HELP} (requires --team)."),
         click.option(
             "--estimate",
             "estimate_filter",
@@ -181,7 +186,7 @@ def _issue_filter(opts: _IssueQuery, batch: Batch) -> tuple[dict, list[Callable[
     Existence checks ride in ``batch`` alongside it; the returned getters fail with the same
     not-found errors a separate lookup would raise.
     """
-    cycle = _cycle_filter(opts.cycle) if opts.cycle else None
+    cycle = cycle_filter(opts.cycle) if opts.cycle else None
     checks: list[Callable[[], Any]] = []
     issue_filter: dict = {}
     if opts.team_key:
@@ -215,19 +220,6 @@ def _issue_filter(opts: _IssueQuery, batch: Batch) -> tuple[dict, list[Callable[
         if value:
             issue_filter[key] = {"gt": value}
     return issue_filter, checks
-
-
-def _cycle_filter(cycle: str) -> dict:
-    """Translate --cycle into a CycleFilter; fails on a value that is not a cycle reference."""
-    if cycle == "active":
-        return {"isActive": {"eq": True}}
-    if cycle == "previous":
-        return {"isPrevious": {"eq": True}}
-    if not cycle.isdigit():
-        raise LinearError(
-            f"unknown cycle value '{cycle}'; expected 'active', 'previous', or an integer"
-        )
-    return {"number": {"eq": int(cycle)}}
 
 
 def _team_checks(team_key: str, needs_active: bool, batch: Batch) -> list[Callable[[], Any]]:

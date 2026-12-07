@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+lazy from datetime import UTC, datetime, timedelta
+lazy from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
 import click
 
-from linear_cli._models import Comment, Issue, ProjectUpdate, priority_label
+from linear_cli._models import Comment, Cycle, Issue, ProjectUpdate, priority_label
 
 _UPDATE_PREVIEW_LEN = 200
 CLOSED_STATE_TYPES = frozenset({"completed", "canceled", "duplicate"})
@@ -39,6 +42,21 @@ def estimate_text(estimate: float | None) -> str:
     if estimate is None:
         return "-"
     return str(int(estimate)) if estimate == int(estimate) else str(estimate)
+
+
+def cycle_dates_text(cycle: Cycle) -> str:
+    """Format a cycle's first and last day, inclusive, in its team's time zone.
+
+    Linear's end time is exclusive: a cycle that runs through Sunday ends at midnight starting
+    Monday, so the last day is the one just before that moment.
+    """
+    try:
+        zone = ZoneInfo(cycle.timezone) if cycle.timezone else UTC
+    except ZoneInfoNotFoundError:
+        zone = UTC
+    start = datetime.fromisoformat(cycle.starts_at).astimezone(zone).date()
+    end = datetime.fromisoformat(cycle.ends_at).astimezone(zone) - timedelta(microseconds=1)
+    return f"{start} to {end.date()}"
 
 
 def percentage_text(value: float | None) -> str:

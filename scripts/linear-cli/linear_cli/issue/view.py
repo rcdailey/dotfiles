@@ -12,7 +12,13 @@ from linear_cli._errors import LinearError
 from linear_cli._graphql import PAGE_INFO, nested_nodes, paginate
 from linear_cli._models import Comment, Issue, priority_label
 from linear_cli._queries import COMMENT_FIELDS, COMMENTS_QUERY
-from linear_cli._render import echo_comments, echo_issue_summary, estimate_text, issue_times_text
+from linear_cli._render import (
+    cycle_dates_text,
+    echo_comments,
+    echo_issue_summary,
+    estimate_text,
+    issue_times_text,
+)
 from linear_cli._resolve import Batch
 
 _CHILD_FIELDS = """
@@ -31,6 +37,7 @@ _ISSUE_FIELDS = f"""
     labels {{ nodes {{ name }} }}
     project {{ name state }}
     projectMilestone {{ name }}
+    cycle {{ number name startsAt endsAt team {{ timezone }} }}
     parent {{ identifier title }}
     children {{ {PAGE_INFO} nodes {{ {_CHILD_FIELDS} }} }}
     documents {{ nodes {{ id title }} }}
@@ -130,11 +137,12 @@ def _view_one(issue_id: str, node: dict, include_comments: bool) -> None:
 def _echo_issue_header(issue: Issue, comment_count: int) -> None:
     """Print the issue's title, status line, labels, placement, URL, and timestamps."""
     click.echo(f"# {issue.title}")
+    cycle = f"{issue.cycle.number} ({cycle_dates_text(issue.cycle)})" if issue.cycle else "none"
     click.echo(
         f"{issue.identifier}  {issue.state_name} ({issue.state_type})  "
         f"[{priority_label(issue.priority)}]  "
         f"assignee: {issue.assignee_name or 'unassigned'}  "
-        f"estimate: {estimate_text(issue.estimate)}  comments: {comment_count}"
+        f"estimate: {estimate_text(issue.estimate)}  cycle: {cycle}  comments: {comment_count}"
     )
     if issue.labels:
         click.echo(f"labels: {', '.join(issue.labels)}")

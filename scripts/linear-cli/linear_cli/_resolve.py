@@ -37,6 +37,22 @@ def team_filter(key: str) -> dict:
     return {"key": {"eqIgnoreCase": key}}
 
 
+def cycle_filter(ref: str) -> dict:
+    """Return a CycleFilter for 'active', 'previous', or a cycle number within a team.
+
+    Fails on any other value, before a request is sent.
+    """
+    if ref == "active":
+        return {"isActive": {"eq": True}}
+    if ref == "previous":
+        return {"isPrevious": {"eq": True}}
+    if not ref.isdigit():
+        raise LinearError(
+            f"unknown cycle value '{ref}'; expected 'active', 'previous', or an integer"
+        )
+    return {"number": {"eq": int(ref)}}
+
+
 def is_none(ref: str | None) -> bool:
     """Return whether an option value is the literal 'none' that clears or matches an empty field."""
     return ref is not None and ref.lower() == "none"
@@ -186,6 +202,14 @@ class Batch:
             },
         )
         return self._first_id(alias, f"state '{name}' not found")
+
+    def cycle_id(self, ref: str, team: dict) -> Callable[[], str]:
+        """Register a cycle lookup by ``cycle_filter`` value within a TeamFilter."""
+        alias = self.add(
+            "cycles(filter: $filter, first: 1) { nodes { id } }",
+            {"filter": ("CycleFilter", {"team": team, **cycle_filter(ref)})},
+        )
+        return self._first_id(alias, f"cycle '{ref}' not found in team")
 
     def project_status_id(self, name: str) -> Callable[[], str]:
         """Register a project status lookup by display name, case-insensitively.

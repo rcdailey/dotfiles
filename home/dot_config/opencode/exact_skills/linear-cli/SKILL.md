@@ -2,7 +2,7 @@
 name: linear-cli
 description: >-
   Use when operating on Linear via the `linear` CLI: issues, projects, milestones,
-  project updates, documents, comments, relations, links, labels, teams, states.
+  project updates, documents, comments, relations, links, labels, teams, states, cycles.
   Triggers on Linear issue keys (`ENG-`, `OPS-`), "file a ticket",
   "create/update/search issues", "order/rank/sequence issues", "list milestones", "project update",
   "link a PR to the issue", or any task naming Linear. Do NOT use for GitHub Issues,
@@ -35,8 +35,6 @@ approved that specific removal. This covers `delete` and `remove` commands, `--f
 The CLI resolves names to UUIDs internally. Pass display names or keys for teams, states, labels,
 projects, milestones, and users (name or email); never look up UUIDs first. `none` clears only the
 options whose help says so; elsewhere it is literal text.
-
-- `--cycle` requires `--team`.
 
 ## Create in one shot
 
@@ -112,6 +110,11 @@ the exact command for the rest; run that instead of guessing. Closed issues coun
 pass `project view --all` to list every issue. `milestone delete` refuses while any issue, open or
 closed, is attached; move issues first, or pass `--force` once the user approves that they lose it.
 
+## Cycles
+
+To schedule into a cycle other than the active one, run `cycle list` first and pass that cycle's
+number. Cycle dates in output are the first and last day, inclusive, in the team's time zone.
+
 ## Linking issues
 
 Four distinct mechanisms; pick by intent:
@@ -151,8 +154,8 @@ Never resend the full body inline.
 - If the update reports the issue or document changed since the view, view again and redo the edits
   on the new file.
 
-Pass multiple issue IDs to set or clear one project or milestone in a batch; a bad ID is reported
-while the valid issues still update.
+Pass multiple issue IDs to set or clear one project, milestone, or cycle in a batch; a bad ID is
+reported while the valid issues still update.
 
 Never chain mutations with `&&`; an earlier mutation remains applied if a later one fails. Run
 independent verification reads separately so one timeout does not skip the remaining checks.
