@@ -4,8 +4,8 @@ description: >-
   Use when operating on Linear via the `linear` CLI: issues, projects, milestones,
   project updates, documents, comments, relations, links, labels, teams, states, cycles.
   Triggers on Linear issue keys (`ENG-`, `OPS-`), "file a ticket",
-  "create/update/search issues", "order/rank/sequence issues", "list milestones", "project update",
-  "link a PR to the issue", or any task naming Linear. Do NOT use for GitHub Issues,
+  "create/update/search issues", "order/rank/sequence issues", "remind me about an issue",
+  "list milestones", "project update", "link a PR to the issue", or any task naming Linear. Do NOT use for GitHub Issues,
   Jira, or other trackers.
 ---
 
