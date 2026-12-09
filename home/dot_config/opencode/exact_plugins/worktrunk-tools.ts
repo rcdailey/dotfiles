@@ -33,6 +33,18 @@ interface Run {
   stderr: string;
 }
 
+/** The parts of OpenCode's tool context these tools use; the plugin package does not export it. */
+interface Call {
+  sessionID: string;
+  agent: string;
+  messageID: string;
+  id: string;
+  signal: AbortSignal;
+}
+
+// Marks the permission request that approves worktrunk hook commands; see approveHooks
+const HOOK_APPROVAL = "worktrunkHookApproval";
+
 interface Worktree {
   branch?: string;
   path: string;
@@ -122,6 +134,49 @@ export const WorktrunkTools = {
       return `The session moves to ${to} after this call.`;
     };
 
+    /**
+     * Worktrunk runs a project's hook commands only after the user approves them, and fails
+     * without a terminal to ask in. This asks through an OpenCode permission prompt instead and,
+     * when allowed, saves the approval as the user's own `wt config approvals add` would. It runs
+     * before the wt command so a rejection changes nothing; a merge stopped at its removal step
+     * would already have committed and rebased.
+     *
+     * The request uses the `shell` action because OpenCode's prompt lists a shell request's
+     * resources, here the hook command templates, while other actions show only their name.
+     * Shell deny rules therefore still refuse it, and the evaluate hook below turns an allow into
+     * an ask so the user always sees the commands, whatever the agent's shell rules allow.
+     */
+    const approveHooks = async (directory: string, call: Call) => {
+      const listing = check(
+        await wt(directory, ["config", "approvals", "list", "--format=json"], call.signal),
+        "config approvals list",
+      );
+      const { state, commands } = JSON.parse(listing.stdout) as {
+        state: string;
+        commands: { template: string; approved: boolean }[];
+      };
+      if (state !== "approval_required") return;
+      await ctx.permission.assert({
+        sessionID: call.sessionID,
+        agent: call.agent,
+        action: "shell",
+        resources: commands
+          .filter((command) => !command.approved)
+          .map((command) => command.template),
+        metadata: { [HOOK_APPROVAL]: true },
+        source: { type: "tool", messageID: call.messageID, id: call.id },
+      });
+      check(
+        await wt(directory, ["config", "approvals", "add", "--yes"], call.signal),
+        "config approvals add",
+      );
+    };
+
+    await ctx.permission.hook("evaluate", (event) => {
+      if (event.metadata?.[HOOK_APPROVAL] === true && event.effect === "allow")
+        event.effect = "ask";
+    });
+
     await ctx.tool.transform((tools) => {
       for (const id of REPLACED) tools.remove(id);
 
@@ -151,6 +206,7 @@ export const WorktrunkTools = {
           const base = field(input, "base", "string");
           if (base) args.push("--base", base);
 
+          await approveHooks(directory, context);
           const run = await wt(directory, args, context.signal);
           // A worktree created before a failing hook is still reported on stdout
           let worktree: string | undefined;
@@ -210,9 +266,11 @@ export const WorktrunkTools = {
           const leaving = main !== undefined && within(target.path, directory);
 
           // Run from the main checkout when the session's own directory is being deleted
+          const from = leaving ? main : directory;
           const args = ["remove", "--foreground", target.path];
           if (field(input, "force", "boolean")) args.push("--force");
-          const run = check(await wt(leaving ? main : directory, args, context.signal), "remove");
+          await approveHooks(from, context);
+          const run = check(await wt(from, args, context.signal), "remove");
           const moved = leaving ? await moveTo(context.sessionID, directory, main) : "";
           return { content: [text(run), moved].filter(Boolean).join("\n") };
         },
@@ -257,6 +315,7 @@ export const WorktrunkTools = {
           const destination =
             list.find((w) => w.branch === target)?.path ?? list.find((w) => w.main)?.path;
 
+          await approveHooks(directory, context);
           const run = check(await wt(directory, args, context.signal), "merge");
           const moved = destination ? await moveTo(context.sessionID, directory, destination) : "";
           return { content: [text(run), moved].filter(Boolean).join("\n") };
