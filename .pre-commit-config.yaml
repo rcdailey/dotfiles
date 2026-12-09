@@ -37,6 +37,12 @@ repos:
     language: system
     files: ^scripts/linear-cli/
     pass_filenames: false
+  - id: ty-dependency-prs
+    name: ty (dependency-prs)
+    entry: uv run --project scripts/dependency-prs --locked ty check --project scripts/dependency-prs
+    language: system
+    files: ^scripts/dependency-prs/
+    pass_filenames: false
 
 # YAML validation
 - repo: https://github.com/adrienverge/yamllint

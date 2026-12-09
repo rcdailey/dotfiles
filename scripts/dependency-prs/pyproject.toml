@@ -1,0 +1,23 @@
+[project]
+name = "dependency-prs"
+version = "0.1.0"
+description = "List, approve, and merge Renovate and Dependabot PRs"
+requires-python = ">=3.15"
+dependencies = ["click>=8.5.1"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["dependency_prs"]
+
+[dependency-groups]
+dev = ["ty>=1.1.0"]
+
+[tool.ruff]
+extend = "../../ruff.toml"
+
+[tool.ruff.lint]
+# Tests use unittest, so flake8-pytest-style (PT) does not apply.
+extend-select = ["B", "C4", "I", "PIE", "PL", "RET", "RUF", "SIM", "UP", "W"]
