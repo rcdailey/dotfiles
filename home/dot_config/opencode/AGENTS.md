@@ -21,6 +21,9 @@
 - Don't provide time estimates.
 - Stop every background process and container you started once its purpose is done (including after
   smoke tests pass); leave ones that were running before you started.
+- Secret values (credentials, tokens, decrypted environment variables) MUST NOT reach tool output.
+  Reference them as `$NAME` in commands; never print, echo, or decrypt them, and never read key
+  files.
 
 ## Shell Search
 

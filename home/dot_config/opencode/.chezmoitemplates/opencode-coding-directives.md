@@ -100,9 +100,9 @@ Before editing, trace the affected flow and inspect relevant callers.
   it applies only inside an existing clone.
 - Read third-party repositories without planned contributions through `gh`, or clone them under
   `/tmp/opencode/`.
-- Put repository-specific mise tools and env, including secrets, in that repository's
-  `mise.local.toml`. The global gitignore excludes `*.local.toml`; never add these values to a
-  tracked mise config.
+- Put mise tools and env only you need, including personal secrets, in the repository's mise local
+  file (gitignored through the global `*.local.toml` pattern). Shared secrets follow the
+  `mise-config` skill; never put a plaintext secret in a tracked mise config.
 
 ## Architecture
 
