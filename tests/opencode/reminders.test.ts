@@ -1,9 +1,7 @@
 import { expect, test } from "bun:test";
-import { Message as AIMessage, LLM } from "@opencode/ai";
-import { AnthropicMessages } from "@opencode/ai/protocols/anthropic-messages";
-import { compileRequest } from "@opencode/ai/route/client";
+import { AI, Message as AIMessage } from "@opencode/ai";
+import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
 import type { Plugin } from "@opencode/plugin";
-import { Effect } from "effect";
 import { ChatBrevity } from "../../home/dot_config/opencode/exact_plugins/chat-brevity/index.ts";
 import { FileTools } from "../../home/dot_config/opencode/exact_plugins/file-tools/index.ts";
 import * as delivery from "../../home/dot_config/opencode/exact_plugins/lib/system-reminder.ts";
@@ -298,23 +296,31 @@ test("real compilation preserves checkpoints and results across plugins", async 
       resultType: "text",
     }),
   );
-  const model = AnthropicMessages.route.model({ id: anthropic.id });
+  // The client builds the real wire body; the middleware captures it instead of sending it.
+  const sentBodies: Body[] = [];
+  const client = AI.make({
+    middleware: async (request) => {
+      sentBodies.push((await request.json()) as Body);
+      throw new Error("captured");
+    },
+  });
+  const model = anthropicModel(anthropic.id, { apiKey: "test" });
   let firstNotes: WireMessage[] | undefined;
   for (const messages of [[prompt], [prompt, assistant, ...results]]) {
-    const compiled = await Effect.runPromise(
-      compileRequest(
-        LLM.request({
-          model,
-          system: [
-            { type: "text", text: "Base instructions" },
-            { type: "text", text: "Project rules" },
-          ],
-          tools: [{ name: "read", description: "Read a file", inputSchema: { type: "object" } }],
-          messages,
-        }),
-      ),
-    );
-    const original = JSON.parse(JSON.stringify(compiled.body)) as Body;
+    const count = sentBodies.length;
+    await client
+      .generate({
+        model,
+        system: [
+          { type: "text", text: "Base instructions" },
+          { type: "text", text: "Project rules" },
+        ],
+        tools: [{ name: "read", description: "Read a file", inputSchema: { type: "object" } }],
+        messages,
+      })
+      .catch(() => undefined);
+    expect(sentBodies).toHaveLength(count + 1);
+    const original = sentBodies[count];
     const event = {
       sessionID: "session",
       model: anthropic,
@@ -335,6 +341,7 @@ test("real compilation preserves checkpoints and results across plugins", async 
     if (firstNotes) expect(notes.slice(0, firstNotes.length)).toEqual(firstNotes);
     else firstNotes = notes;
   }
+  await client.dispose();
 });
 
 test("duplicate and concurrent HTTP interception is idempotent", async () => {
