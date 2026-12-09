@@ -16,11 +16,12 @@ UPDATED_AT = "2026-10-29T14:00:00.000Z"
 
 
 class Linear(FakeLinear):
-    """Holds one issue; tests change ``updated_at`` to model an edit made in Linear."""
+    """Holds one issue; tests change its fields to model edits made in Linear."""
 
     def __init__(self) -> None:
         super().__init__()
         self.updated_at = UPDATED_AT
+        self.description = "## Goal\n\nOld body."
 
     @property
     def inputs(self) -> list[dict]:
@@ -35,7 +36,7 @@ class Linear(FakeLinear):
             "id": "uuid-1",
             "identifier": "ENG-1",
             "title": "Old title",
-            "description": "## Goal\n\nOld body.",
+            "description": self.description,
             "updatedAt": self.updated_at,
             "children": {"nodes": []},
         }
@@ -58,6 +59,9 @@ class EditFileTest(unittest.TestCase):
         last = result.output.rstrip("\n").splitlines()[-1]
         self.assertTrue(last.startswith("edit file: "), result.output)
         return result.output, Path(last.removeprefix("edit file: "))
+
+    def edit(self, path: Path) -> None:
+        path.write_text(path.read_text().replace("Old body.", "Local body."))
 
     def update(self, path: Path, *extra: str):
         return self.runner.invoke(cli, ["update", "ENG-1", "--from-file", str(path), *extra])
@@ -107,14 +111,76 @@ class EditFileTest(unittest.TestCase):
         self.assertIn("frontmatter", result.output)
         self.assertEqual(self.linear.mutations, [])
 
-    def test_rejects_file_when_issue_changed_after_view(self) -> None:
+    def test_rejects_file_when_description_changed_after_view(self) -> None:
         _, path = self.view()
-        self.linear.updated_at = "2026-10-29T15:00:00.000Z"
+        self.linear.description = "Edited in Linear."
         result = self.update(path)
         self.assertEqual(result.exit_code, 1)
         self.assertIn("changed after the edit file was written", result.output)
         self.assertEqual(self.linear.mutations, [])
         self.assertTrue(path.exists())
+
+    def test_update_succeeds_when_only_other_fields_changed_after_view(self) -> None:
+        # Adding a relation, label, or comment bumps updatedAt without touching title or body.
+        _, path = self.view()
+        self.edit(path)
+        self.linear.updated_at = "2026-10-29T15:00:00.000Z"
+        result = self.update(path)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self.linear.inputs[0]["description"], "## Goal\n\nLocal body.")
+
+    def test_view_overwrites_file_without_local_edits(self) -> None:
+        _, path = self.view()
+        self.linear.description = "Edited in Linear."
+        output, again = self.view()
+        self.assertEqual(again, path)
+        self.assertIn("Edited in Linear.", path.read_text())
+        self.assertNotIn("warning", output)
+        self.assertEqual(sorted(p.name for p in path.parent.glob("*.md")), ["ENG-1.md"])
+
+    def test_view_keeps_local_edits_while_issue_body_unchanged(self) -> None:
+        _, path = self.view()
+        self.edit(path)
+        self.linear.updated_at = "2026-10-29T15:00:00.000Z"
+        output, again = self.view()
+        self.assertEqual(again, path)
+        self.assertIn("Local body.", path.read_text())
+        self.assertIn("unsaved edits", output)
+        result = self.update(path)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self.linear.inputs[0]["description"], "## Goal\n\nLocal body.")
+
+    def test_view_moves_local_edits_aside_when_issue_body_changed(self) -> None:
+        _, path = self.view()
+        self.edit(path)
+        self.linear.description = "Edited in Linear."
+        output, again = self.view()
+        self.assertEqual(again, path)
+        self.assertIn("Edited in Linear.", path.read_text())
+        moved = path.with_name("ENG-1.local.md")
+        self.assertIn(str(moved), output)
+        self.assertIn("Local body.", moved.read_text())
+        self.assertEqual(self.update(path).exit_code, 0)
+
+    def test_repeated_conflicts_keep_every_set_of_local_edits(self) -> None:
+        _, path = self.view()
+        self.edit(path)
+        self.linear.description = "First Linear edit."
+        self.view()
+        path.write_text(path.read_text().replace("First Linear edit.", "Second local body."))
+        self.linear.description = "Second Linear edit."
+        output, _ = self.view()
+        second = path.with_name("ENG-1.local-2.md")
+        self.assertIn(str(second), output)
+        self.assertIn("Local body.", path.with_name("ENG-1.local.md").read_text())
+        self.assertIn("Second local body.", second.read_text())
+
+    def test_view_moves_aside_file_it_cannot_parse(self) -> None:
+        _, path = self.view()
+        path.write_text("Notes without frontmatter.\n")
+        self.view()
+        self.assertIn("Notes without", path.with_name("ENG-1.local.md").read_text())
+        self.assertIn("Old body.", path.read_text())
 
     def test_rejects_file_for_another_issue(self) -> None:
         _, path = self.view()

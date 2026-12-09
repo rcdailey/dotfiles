@@ -148,11 +148,13 @@ Never resend the full body inline.
 
 - The `# ` line is the title; everything below it is the body. Leave the frontmatter alone.
 - `view` output already shows the file's title and body verbatim. MUST NOT read the file; edit it
-  directly. Read it only after an edit fails because its old text did not match.
+  directly. Read it only after an edit fails because its old text did not match, or when `view`
+  warns that it kept the file's unsaved edits.
 - Keep each paragraph and list item on one line; never hard-wrap the body.
 - Other `issue update` flags combine with `--from-file`; `--title` and `--description` do not.
-- If the update reports the issue or document changed since the view, view again and redo the edits
-  on the new file.
+- Only a title or body change in Linear since the view rejects the update. View again: the new edit
+  file holds the current text, and `view` names the file your unsaved edits moved to. Reapply them
+  to the new edit file.
 
 Pass multiple issue IDs to set or clear one project, milestone, or cycle in a batch; a bad ID is
 reported while the valid issues still update.

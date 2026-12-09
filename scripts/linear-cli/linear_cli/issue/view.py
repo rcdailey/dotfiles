@@ -124,13 +124,13 @@ def _view_one(issue_id: str, node: dict, include_comments: bool) -> None:
         else:
             click.echo("no comments")
     try:
-        path = write_edit_file(
-            node["identifier"], node["updatedAt"], node["title"], issue.description or ""
-        )
+        path, warning = write_edit_file(node["identifier"], node["title"], issue.description or "")
     except OSError as exc:
         click.echo(f"warning: edit file not written: {exc}", err=True)
         return
     click.echo("")
+    if warning:
+        click.echo(f"warning: {warning}", err=True)
     click.echo(f"edit file: {path}")
 
 
