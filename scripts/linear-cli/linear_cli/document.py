@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 import click
@@ -88,16 +87,6 @@ def list_documents(project_ref: str | None, limit: int) -> None:
         echo_more(limit)
 
 
-def _version(doc: Document) -> str:
-    """Return the document's edit-file version: a hash of its title and content.
-
-    Linear keeps a document's `updatedAt` unchanged when its content changes, so the timestamp
-    cannot detect a newer edit.
-    """
-    text = f"{doc.title}\n{doc.content or ''}"
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-
-
 def _fetch_document(doc_id: str) -> Document:
     """Fetch one document; fails when the request fails or the document does not exist."""
     node = execute(_VIEW_QUERY, {"id": doc_id}).get("document")
@@ -127,11 +116,13 @@ def view_document(doc_id: str) -> None:
     if doc.trashed:
         return
     try:
-        path = write_edit_file(doc.id, _version(doc), doc.title, doc.content or "")
+        path, warning = write_edit_file(doc.id, doc.title, doc.content or "")
     except OSError as exc:
         click.echo(f"warning: edit file not written: {exc}", err=True)
         return
     click.echo("")
+    if warning:
+        click.echo(f"warning: {warning}", err=True)
     click.echo(f"edit file: {path}")
 
 
@@ -179,7 +170,9 @@ def update_document(doc_id: str, edit_path: Path) -> None:
     current = _fetch_document(doc_id)
     if current.trashed:
         raise LinearError(f"document '{doc_id}' is deleted (in trash); not updated")
-    check_edit_file(edit, current.id, _version(current), f"document view {current.id}")
+    check_edit_file(
+        edit, current.id, current.title, current.content or "", f"document view {current.id}"
+    )
     result = mutate(
         _UPDATE_MUTATION,
         {"id": current.id, "input": {"title": edit.title, "content": edit.body}},

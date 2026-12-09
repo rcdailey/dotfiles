@@ -157,7 +157,14 @@ def _update_one(issue_ref: str, opts: _UpdateOptions) -> None:
     batch.run()
     issue_node = get_issue() if get_issue else {}
     if edit:
-        check_edit_file(edit, issue_node["identifier"], issue_node["updatedAt"], "issue view")
+        identifier = issue_node["identifier"]
+        check_edit_file(
+            edit,
+            identifier,
+            issue_node["title"],
+            issue_node.get("description") or "",
+            f"issue view {identifier}",
+        )
     if opts.state_name:
         input_data["stateId"] = _issue_state_id(issue_node, opts.state_name)
     if opts.resolves_cycle():
@@ -189,7 +196,7 @@ def _register_issue_context(
     team_fields = []
     variables: dict[str, tuple[str, Any]] = {}
     if with_version:
-        fields.append("identifier updatedAt")
+        fields.append("identifier title description")
     if opts.state_name:
         team_fields.append("states(filter: $states) { nodes { id } }")
         variables["states"] = ("WorkflowStateFilter", {"name": {"eqIgnoreCase": opts.state_name}})
