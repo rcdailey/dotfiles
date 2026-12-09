@@ -20,11 +20,11 @@ Pending or absent checks make a PR ineligible: its CI result is not yet known.
 
 **Bulk mode** (no arguments): Run `dependency-prs`, which prints each base branch's merge method,
 then open Renovate and Dependabot PRs in review priority order, one per line with a check state, a
-best-effort update type, and an author. Take the first 5 with `pass` checks. Launch one subagent per
-selected PR, all in the same message. Each subagent receives the PR reference. Collect all results,
-then present a unified summary. Show each PR's detected type; list skipped PRs (number, check state,
-type, title) at the end of the report. Failing PRs may need code fixes for the upgrade; they are
-assessed only when requested as a single PR.
+best-effort update type, an author, and any skip marker (see Deferred PRs). Take the first 5
+eligible PRs; failing checks do not make a PR ineligible, since the analyst determines whether the
+upgrade caused them. Launch one subagent per selected PR, all in the same message. Each subagent
+receives the PR reference. Collect all results, then present a unified summary. Show each PR's
+detected type; list skipped PRs (number, check state, type, title, reason) at the end of the report.
 
 **Single PR mode** (argument specifies a PR): Run `gh pr checks <PR> --repo <owner/repo>`. If checks
 are pending or absent, report them and stop; otherwise launch one subagent for the PR, including
@@ -41,6 +41,21 @@ procedure; do not restate it. Run from the affected repository.
 When an assessment is `blocked`, remediate the named prerequisite (for example, fetch missing
 commits) and rerun a fresh subagent for that PR. If remediation is not possible, report the PR as
 blocked with its cause.
+
+## Deferred PRs
+
+A PR is deferred when it cannot move forward until something outside this run changes, such as an
+upstream fix or release, another dependency, or a user decision. Reassessing it before then repeats
+work without changing the outcome. CI failures unrelated to the upgrade and changes you can make now
+(see Manual follow-up) are not deferrals.
+
+- For each deferred PR, offer in the report to post a comment whose first line is
+  `<!-- upgrade-prs:skip head=<headRefOid> -->`, followed by why the PR is deferred and the
+  condition that would change the outcome. Post only the comments the user approves.
+- `dependency-prs` prints `skip=current` when your latest marker names the PR's current head and
+  `skip=stale` when the head has moved since. In bulk mode, for `skip=current`, read that comment
+  and check only its condition; while it holds, list the PR as skipped with the comment's reason and
+  do not count it toward the 5. A met condition or `skip=stale` makes the PR eligible again.
 
 ## Report Format
 
@@ -70,7 +85,13 @@ For each assessment marked `requires changes`:
 ### CI blocked or unknown
 
 Keep these states separate. Name failed/pending required checks and the analyst's failure cause, or
-missing revision/upstream evidence; absence of changelog findings never makes either state safe.
+missing revision/upstream evidence; absence of changelog findings never makes either state safe. For
+a failure unrelated to the upgrade, offer to rerun the failed jobs
+(`gh run rerun <run-id> --repo <owner/repo> --failed`).
+
+### Deferred
+
+Each deferred PR with its reason, the condition to recheck, and the skip comment offer.
 
 ### Recommended adoptions
 
@@ -107,13 +128,24 @@ done
 Do not make separate `gh pr view` calls before or after merging. The assessment already checks CI
 and the PR head, while `gh pr merge` reports the result of each attempt. Record failures, continue
 through the loop, and finish with merged, auto-merge enabled, and failed PRs. Do not retry a failure
-without resolving its cause.
+without resolving its cause. Exception: an error that the PR `is in clean status` means its merge
+state changed during the call; retry each such PR once after the loop.
+
+## Manual follow-up
+
+When an upgrade needs changes beyond the bot's diff (fixes or adoptions), commit them on the bot's
+PR branch, never on the base branch:
+
+1. Check out the PR's head branch. If it conflicts with the base, rebase it and push with
+   `--force-with-lease`.
+2. Commit the changes and push them to the head branch.
+3. Approve and merge the PR as in Merging; `--auto` lets GitHub merge once the new checks pass.
+
+The bot no longer updates or auto-closes a branch someone else committed to. A PR whose checks fail
+after your push stays open until fixed or closed; report it.
 
 ## Rules
 
 - Pre-commit validation is mandatory for any code changes
-- When an upgrade needs changes beyond the bot's diff, do not check out or push to the bot's PR
-  branch: commit the version bump and the changes to the default branch and leave the PR open; the
-  bot closes it after detecting the upgrade
 - Cross-reference subagent findings before acting on them (spot-check cited files and sources)
 - Do not merge without presenting the report and receiving approval

@@ -15,11 +15,14 @@
 # merge <base> <method>      (one per PR base branch)
 # alerts unavailable         (alerts disabled or unreadable; security then relies on labels)
 # truncated <prs|alerts> <n> (only when a list exceeds the query's 100-item page)
-# <number> <checks> <type>/<signal> <created> [security[=<ghsa>,...]] [base=<base>] <author>
-#   <title> [<labels>]
+# <number> <checks> <type>/<signal> <created> [security[=<ghsa>,...]] [base=<base>]
+#   [skip=<current|stale>] <author> <title> [<labels>]
 # Method is the `gh pr merge` method the base branch accepts: rebase, else squash, else none.
 # Merge commits are never offered. Repo settings and branch rulesets must both allow the method.
 # Security, labels, and base (only with multiple bases) appear only when present.
+# Skip reports the newest `<!-- upgrade-prs:skip head=<sha> -->` marker among the PR's last 30
+# comments written by the authenticated user (others cannot defer a PR): current when <sha> is the
+# PR's head commit, stale otherwise.
 # Optional argument: owner/name (default: the current directory's repository).
 # One GraphQL call fetches everything to keep wall time and rate-limit cost low. It reads the 100
 # newest open PRs of any author; if `truncated prs` appears, switch to per-author search queries.
@@ -36,8 +39,9 @@ query='query($owner: String!, $name: String!) {
     pullRequests(states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {
       totalCount
       nodes {
-        number title body createdAt
+        number title body createdAt headRefOid
         author { login }
+        comments(last: 30) { nodes { body viewerDidAuthor } }
         labels(first: 20) { nodes { name } }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
         baseRef { name rules(first: 50) { nodes { type parameters {
@@ -59,6 +63,9 @@ def checks: (.commits.nodes[0].commit.statusCheckRollup.state // "") as $s
 def merge_method($allowed): [.rules.nodes[] | select(.type == "PULL_REQUEST")
     | .parameters.allowedMergeMethods | map(ascii_downcase)]
   | reduce .[] as $rule ($allowed; map(select(IN($rule[])))) | first // "none";
+def skip: .headRefOid as $head | [.comments.nodes[] | select(.viewerDidAuthor) | .body
+    | capture("<!-- upgrade-prs:skip head=(?<sha>[0-9a-f]{40}) -->").sha] | last
+  | if . == null then null elif . == $head then "current" else "stale" end;
 (.data.repository // ("dependency-prs: GitHub query failed\n" | halt_error(1))) as $repo
 | [("rebase" | select($repo.rebaseMergeAllowed)),
    ("squash" | select($repo.squashMergeAllowed))] as $allowed
@@ -85,7 +92,7 @@ def merge_method($allowed): [.rules.nodes[] | select(.type == "PULL_REQUEST")
     ] | first // {t: "unknown", s: "none"}) as $type
   | ((.title | split(" ")) + [.body | split("\n")[0] | scan("\\[([^]]+)\\]\\(")[0]]) as $names
   | {number, title, labels: $labels, createdAt, author: "app/\(.author.login)", checks: checks,
-     base: .baseRef.name,
+     base: .baseRef.name, skip: skip,
      advisories: ([$alerts[] | select(.package | IN($names[])).ghsa] | unique),
      security_label: any($labels[]; test("security|vulnerab"; "i")),
      type: ($type.t | ascii_downcase), signal: $type.s}
@@ -96,6 +103,7 @@ def merge_method($allowed): [.rules.nodes[] | select(.type == "PULL_REQUEST")
   | [.number, .checks, "\(.type)/\(.signal)", .createdAt[:10],
      (if .advisories != [] then "security=\(.advisories | join(","))"
       elif .security then "security" else empty end),
-     (if ($bases | length) > 1 then "base=\(.base)" else empty end), .author, .title,
+     (if ($bases | length) > 1 then "base=\(.base)" else empty end),
+     (if .skip then "skip=\(.skip)" else empty end), .author, .title,
      (if .labels == [] then empty else "[\(.labels | join(","))]" end)]
   | join(" "))' <<<"$response"
