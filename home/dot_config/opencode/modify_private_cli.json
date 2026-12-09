@@ -10,7 +10,7 @@ import sys
 MANAGED = {
     "$schema": "https://opencode.ai/v2/cli.json",
     "plugins": ["./herdr-opencode"],
-    "attention": {"notifications": False, "sound": True, "volume": 0.4},
+    "attention": {"notifications": False, "sound": True, "volume": 0.2},
     "diffs": {"view": "unified"},
     "session": {"grouping": "none", "sidebar": "hide", "thinking": "hide", "verbosity": "medium"},
     "tabs": {"enabled": False},
