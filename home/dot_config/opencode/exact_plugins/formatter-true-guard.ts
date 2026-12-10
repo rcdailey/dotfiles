@@ -1,25 +1,20 @@
-import type { Plugin } from "@opencode/plugin";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import type { Plugin } from "@opencode/plugin";
 
 const CONFIG_NAMES = ["opencode.json", "opencode.jsonc"];
 
 // A boolean `formatter` resets every lower-priority formatter entry, silently discarding the
-// global md-format and Prettier overrides. OpenCode exposes no config API to plugins, so this
-// mirrors config discovery (global directory, then every ancestor's direct and `.opencode` files).
+// global md-format, mise-format, and Prettier overrides. OpenCode exposes no config API to
+// plugins, so this mirrors config discovery (global directory, then every ancestor's direct and
+// `.opencode` files).
 function candidateFiles(directory: string): string[] {
-  const configHome =
-    process.env.XDG_CONFIG_HOME ?? path.join(homedir(), ".config");
-  const files = CONFIG_NAMES.map((name) =>
-    path.join(configHome, "opencode", name),
-  );
+  const configHome = process.env.XDG_CONFIG_HOME ?? path.join(homedir(), ".config");
+  const files = CONFIG_NAMES.map((name) => path.join(configHome, "opencode", name));
   for (let current = directory; ; current = path.dirname(current)) {
     for (const name of CONFIG_NAMES) {
-      files.push(
-        path.join(current, name),
-        path.join(current, ".opencode", name),
-      );
+      files.push(path.join(current, name), path.join(current, ".opencode", name));
     }
     if (path.dirname(current) === current) return files;
   }
