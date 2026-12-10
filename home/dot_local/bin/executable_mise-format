@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Format one mise config file with `mise fmt`. OpenCode picks formatters by final extension only,
+# so it calls this for every .toml file; paths mise would not load as config exit untouched.
+# Names follow https://mise.jdx.dev/configuration.html and its config environments page. Not
+# recognized: names set by the override_config_filenames setting, a MISE_CONFIG_DIR not named
+# mise, and miserc files, which `mise fmt` does not format either.
+set -euo pipefail
+
+file=$1
+name=${file##*/}
+dir=${file%/*}
+parent=${dir##*/}
+grandparent=${dir%/*}
+grandparent=${grandparent##*/}
+
+is_mise_config() {
+  # mise.toml with optional dot, environment, and local parts, in any directory; this covers
+  # .config/mise.toml and conf.d folder fragments
+  [[ $name =~ ^\.?mise(\.[^.]+)?(\.local)?\.toml$ ]] && return
+  # config.toml variants in a project mise/ or .mise/ directory, ~/.config/mise, or /etc/mise
+  if [[ $parent == mise || $parent == .mise ]]; then
+    [[ $name =~ ^config(\.[^.]+)?(\.(local|override))?\.toml$ ]]
+    return
+  fi
+  # conf.d fragments; mise skips hidden ones
+  [[ $parent == conf.d && ($grandparent == mise || $grandparent == .mise) && $name != .* ]]
+}
+
+is_mise_config || exit 0
+# Without mise nothing reads the file, so formatting it is moot
+command -v mise >/dev/null || exit 0
+
+formatted=$(mktemp)
+trap 'rm -f "$formatted"' EXIT
+mise fmt --stdin <"$file" >"$formatted"
+# Rewrite in place only on change, keeping the file's inode, mode, and mtime otherwise
+cmp -s "$formatted" "$file" || cat "$formatted" >"$file"
