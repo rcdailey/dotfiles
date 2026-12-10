@@ -170,6 +170,14 @@
     { "action": "shell", "resource": "*gh-review reply*", "effect": "ask" },
     { "action": "shell", "resource": "*gh-review delete*", "effect": "ask" },
 
+    // Forgejo via tea; delete subcommands also take the rm alias
+    { "action": "shell", "resource": "*tea * delete*", "effect": "ask" },
+    { "action": "shell", "resource": "*tea * rm*", "effect": "ask" },
+    // tea api switches to POST when given a body, so only an explicit GET counts as a read
+    { "action": "shell", "resource": "*tea api*", "effect": "ask" },
+    { "action": "shell", "resource": "*tea api* -X GET*", "effect": "allow" },
+    { "action": "shell", "resource": "*tea api* --method GET*", "effect": "allow" },
+
     // Help output is read-only; last so it overrides the shell deny and ask rules above
     { "action": "shell", "resource": "* --help *", "effect": "allow" },
 
