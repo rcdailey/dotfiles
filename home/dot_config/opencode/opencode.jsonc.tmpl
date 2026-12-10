@@ -53,6 +53,11 @@
       "command": ["md-format", "$FILE"],
       "extensions": [".md", ".mdx", ".md.tmpl"],
     },
+    // Extensions cannot select by file name; mise-format leaves non-mise TOML untouched
+    "mise": {
+      "command": ["mise-format", "$FILE"],
+      "extensions": [".toml"],
+    },
   },
   "plugins": [
 {{- if eq .opencodeProvider "anthropic" }}
