@@ -68,6 +68,9 @@ Each block is labelled with its trigger and the deltas since your last review:
   threads, or a PR-level comment since your last review; author and comment previews are listed.
 - **SKIP** — nothing changed since your last review.
 
+New commits that only rebase the patch of your standing approval count as no new commits; the block
+says so instead of listing them.
+
 A block's `stacked on: #a > #b` line lists the open PRs below it in its stack, bottom first,
 including PRs the inbox omits.
 
