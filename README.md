@@ -48,7 +48,7 @@ This installs and configures:
 
 - Package manager (Homebrew on macOS and Fedora)
 - Shell (zsh) and sets it as the login shell
-- Terminal (kitty) with Maple Mono NF font
+- Terminal (kitty) with Maple Mono Normal NF font
 - Password manager (rbw; chezmoi already configured it)
 - Runtime manager (mise) and its tools, including OpenCode
 
