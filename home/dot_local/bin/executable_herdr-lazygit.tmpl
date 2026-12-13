@@ -10,8 +10,6 @@
 set -euo pipefail
 
 state="${XDG_STATE_HOME:-$HOME/.local/state}/herdr-lazygit"
-# Identifies the window to kitty; a title would not work because lazygit rewrites it
-window_match="var:herdr_lazygit"
 
 # Toplevel of the focused herdr pane's repo (a linked worktree resolves to its own root)
 focused_repo() {
@@ -51,8 +49,28 @@ wait_for_repo() {
   done
 }
 
+# Both variants open the window landscape at first (1500x800), unlike kitty's portrait
+# initial_window_* default sized for the herdr window, and then restore the size it closed at.
+# The window runs a login shell for the user environment (.zshenv). Not interactive: .zshrc starts
+# prompt helpers that outlive the shell and hold the window open for seconds after lazygit quits.
+{{ if eq .chezmoi.os "linux" -}}
+# A kitty process of its own, on X11 through XWayland: Wayland lets no window read or set its
+# position, so kitty's remember_window_* options restore the window only under X11. The separate
+# cache directory keeps those remembered values apart from the main kitty's.
 open() {
-  kitten @ focus-window --match "$window_match" 2>/dev/null && return
+  local socket=unix:@herdr-lazygit
+  kitten @ --to "$socket" focus-window 2>/dev/null && return
+  KITTY_CACHE_DIRECTORY="$state/kitty-cache" kitty --detach --class herdr-lazygit \
+    --listen-on "$socket" -o allow_remote_control=socket-only -o linux_display_server=x11 \
+    -o remember_window_position=yes -o remember_window_size=yes \
+    -o initial_window_width=1500 -o initial_window_height=800 \
+    zsh -lc 'herdr-lazygit run'
+}
+{{- else -}}
+# An OS window of the running kitty, which on macOS can read and set its position
+open() {
+  # Identifies the window to kitty; a title would not work because lazygit rewrites it
+  kitten @ focus-window --match var:herdr_lazygit 2>/dev/null && return
   # Written by herdr_lazygit_watcher.py when the window closes
   local x y width height id
   # Ignores a file missing any field, which would otherwise pass "null" to kitty
@@ -61,14 +79,12 @@ open() {
     "$state/geometry.json" 2>/dev/null) || true
   local position=()
   [[ -z "$x" ]] || position=(--os-window-position "${x}x${y}")
-  # Landscape, unlike kitty's portrait initial_window_* default sized for the herdr window
   width=${width:-1500} height=${height:-800}
-  # Login shell for the user environment (.zshenv). Not interactive: .zshrc starts prompt helpers
-  # that outlive the shell and hold the window open for seconds after lazygit quits.
   id=$(kitten @ launch --type=os-window --var herdr_lazygit=1 --watcher herdr_lazygit_watcher.py \
     ${position[@]+"${position[@]}"} zsh -lc 'herdr-lazygit run')
   kitten @ resize-os-window --match "id:$id" --unit pixels --width "$width" --height "$height"
 }
+{{- end }}
 
 run() {
   mkdir -p "$state"
