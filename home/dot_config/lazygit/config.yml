@@ -7,6 +7,10 @@ disableStartupPopups: true
 quitOnTopLevelReturn: true
 notARepository: skip
 
+update:
+  method: never
+  days: 0
+
 refresher:
   refreshInterval: 2
 
