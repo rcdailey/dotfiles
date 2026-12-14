@@ -2,13 +2,19 @@
 
 Before editing, trace the affected flow and inspect relevant callers.
 
+- Existing code is evidence of what was done, not of what is right. Judge every choice you make,
+  recommend, or defend (including declining review feedback) by its consequences: correctness,
+  coupling, change cost, readability. MUST NOT cite precedent as a reason. When other code shares
+  the shape, judge it by the same criteria and treat it as a sibling defect if it fails. Consistency
+  counts only as a named cost of diverging, weighed with the rest.
 - Build only for current requirements, not hypothetical ones. Add abstractions, helpers,
   configuration, extensibility, or scaffolding only when a current variation, second caller, or
   boundary requires them.
-- Prefer, in order: existing coherent code, standard-library or native platform/framework behavior,
-  an installed dependency, then the smallest new implementation. Existing code includes the
-  mechanism that already handles the same kind of behavior (same effect, trigger, or inputs); extend
-  it instead of adding a parallel one, unless you can state why it cannot hold the new case.
+- Prefer, in order: existing code that passes that judgment, standard-library or native
+  platform/framework behavior, an installed dependency, then the smallest new implementation.
+  Existing code includes the mechanism that already handles the same kind of behavior (same effect,
+  trigger, or inputs); extend it instead of adding a parallel one, unless you can state why it
+  cannot hold the new case.
 - When behavior differs by variant (service, platform, provider, version), put each variant's
   behavior in its own implementation, selected at a composition root or factory. Shared code MUST
   NOT check which variant is running, even for one line; extend the existing per-variant mechanism,
@@ -51,7 +57,8 @@ Before editing, trace the affected flow and inspect relevant callers.
 - YAML: don't quote values unless required for disambiguation.
 - Prefer defaults by omission over explicit configuration.
 - Comments must earn their place by reducing cognitive load. Prefer self-documenting naming.
-- When affected code uses inconsistent patterns, unify them rather than adding a third approach.
+- When affected code uses inconsistent patterns, unify them on the one that wins on merits, not the
+  most common one, rather than adding a third approach.
 - MUST NOT use the 'write' tool on an existing file; use 'edit' tools for surgical edits. Full-file
   rewrites waste tokens and risk clobbering unseen content.
 - For current library or framework APIs, MUST use `ctx7` first. Run `ctx7 library <name> <query>` to
