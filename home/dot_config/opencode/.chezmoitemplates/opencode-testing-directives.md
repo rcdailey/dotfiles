@@ -9,7 +9,9 @@
   durable test. Otherwise write it first and confirm it fails for the expected reason when
   practical.
 - Test through the stable observable boundary that owns the behavior. Broaden scope when the outcome
-  spans components. Do not narrow scope merely to reach internal code.
+  spans components. Do not narrow scope merely to reach internal code. Rules declared on
+  data-holding types (validation, defaults, mapping) belong to the boundary that enforces them; test
+  them there, not by invoking the type or its framework hooks directly.
 - Assert observable output, state, or effects. Verify an interaction only when that interaction is
   the contract, and assert only contract-relevant details.
 - When correctness depends on an external system's semantics, test against the real system or a

@@ -401,8 +401,9 @@ boundaries. Investigate the questions this PR actually raises, not every categor
 
 Continue checking correctness and security. A sound design with no findings is a valid result; do
 not manufacture architectural feedback. Respect accepted design decisions unless new evidence
-justifies revisiting them. Derive conventions from the repository and reviewer notes, not personal
-preference.
+justifies revisiting them. Derive conventions from the repository's instructions and decision
+records and from reviewer notes, not personal preference; existing code shows current behavior, not
+a convention.
 
 When the PR implements or encodes a rule, find the repository's own statement of it (contributing
 docs, specs, schemas, decision records) and judge against that; use a consumer's or tool's behavior
@@ -542,3 +543,5 @@ say why it must be addressed now. Open question comments with the question itsel
 - The three-question briefing, coverage, refs, and finding confidence are required for every outcome
 - A message without a tool call ends this task and becomes your report; send only the final
   briefing, never a progress note or milestone summary
+
+{{ template "opencode-testing-directives.md" . }}
