@@ -133,8 +133,8 @@ none. Never write to the repo checkout: no fetch refspecs, refs, branches, check
 there. If neither read path is available, resume that subagent session for the evidence instead.
 
 Then write one section per PR from the checked briefing, separated by `---`. The reviewer's briefing
-is your evidence input, not the user's reading material. The reader has ADHD: verdict first, one
-line per finding, nothing that does not change a decision.
+is your evidence input, not the user's reading material. Long or dense text loses the reader:
+verdict first, one line per finding, nothing that does not change a decision.
 
 ```markdown
 ### #{number} - {title}
