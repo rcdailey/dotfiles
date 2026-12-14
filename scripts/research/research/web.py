@@ -456,7 +456,7 @@ def fetch_cmd(
             try:
                 from research._parallel import extract
 
-                markdown = extract(url)
+                markdown = extract(e.extract_url or url)
             except ParallelError as remote:
                 budget_refund(cache, base_url)
                 # Behind a bot challenge, Parallel's "not found" can mean it was refused too.

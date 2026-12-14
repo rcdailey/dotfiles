@@ -37,8 +37,8 @@ _FILE_CONTENT_TYPES = (
 )
 
 # Server responses ask clients to wait before retrying; honor short waits only so a fetch stays
-# within the caller's 120s command timeout. Some servers (e.g. Reddit's thread feeds) report the
-# remaining seconds in x-ratelimit-reset rather than Retry-After.
+# within the caller's 120s command timeout. Some servers report the remaining seconds in
+# x-ratelimit-reset rather than Retry-After.
 _MAX_RATE_LIMIT_WAIT = 60.0
 
 # Title markers that indicate a bot-challenge interstitial; checked on any page.
@@ -49,6 +49,8 @@ _CHALLENGE_TITLE_MARKERS = (
     "checking your browser",
     "making sure you're not a bot",
     "ddos-guard",
+    # Reddit's login wall for logged-out clients
+    "accounts are required to access",
 )
 
 # Body markers that indicate a bot-challenge page. Only checked on small
@@ -117,12 +119,21 @@ class FetchError(Exception):
 
     `status` is set for HTTP error responses; `challenged` marks a fetch that ended on a
     bot-challenge page, where another crawler's "not found" is not evidence the page is missing.
+    `extract_url`, when set, is the page a remote extractor should read in place of the requested
+    URL, for sites whose requested host refuses every client but a full browser render.
     """
 
-    def __init__(self, message: str, status: int | None = None, challenged: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        status: int | None = None,
+        challenged: bool = False,
+        extract_url: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.challenged = challenged
+        self.extract_url = extract_url
 
     @property
     def page_missing(self) -> bool:
