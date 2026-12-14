@@ -1,5 +1,6 @@
 """`research web search` and `web fetch`: budget accounting, fallbacks, and one result per page."""
 
+import json
 import os
 import unittest
 import uuid
@@ -224,11 +225,48 @@ _ARCHIVED_COMMENTS = '{"data": []}'
 _OVERLOADED = '{"data": null, "error": "Timeout. Maybe slow down a bit"}'
 
 
-class RedditThreadTest(_Session):
-    """Reddit threads come from the Arctic Shift archive, else from their rendered reddit.com page;
-    old.reddit.com and Reddit's other routes refuse logged-out clients."""
+_LIVE_POST = {
+    "__typename": "SubredditPost",
+    "postTitle": "Live title",
+    "authorInfo": {"name": "op"},
+    "isSelfPost": True,
+    "score": 5,
+    "commentCount": 2,
+    "createdAt": "2026-12-14T15:02:23.542000+0000",
+    "content": {"markdown": "Live body"},
+}
 
-    def fetch(self, archive: object, remote: object = None) -> tuple:
+
+def _live_comment(depth: int, body: str) -> dict:
+    node = {
+        "__typename": "Comment",
+        "authorInfo": {"name": f"user{depth}"},
+        "score": 3,
+        "createdAt": "2026-12-14T15:06:26.407000+0000",
+        "content": {"markdown": body},
+    }
+    return {"depth": depth, "node": node}
+
+
+def _live_reddit(request_url: str, **kwargs: object) -> _Response:
+    """Reddit's app API: an anonymous token, then the post and its comment tree by GraphQL."""
+    if "access-token" in request_url:
+        return _Response(200, '{"access_token": "token"}', "application/json")
+    if kwargs["json"]["operationName"] == "PostsByIds":
+        return _Response(200, json.dumps({"data": {"postsInfoByIds": [_LIVE_POST]}}))
+    forest = {
+        "trees": [_live_comment(0, "Top comment"), _live_comment(1, "Reply")],
+        "pageInfo": {"hasNextPage": False},
+    }
+    return _Response(200, json.dumps({"data": {"postInfoById": {"commentForest": forest}}}))
+
+
+class RedditThreadTest(_Session):
+    """Reddit threads come live from Reddit's app API, else from the Arctic Shift archive, else
+    from their rendered reddit.com page; old.reddit.com and Reddit's web routes refuse logged-out
+    clients."""
+
+    def fetch(self, archive: object, remote: object = None, live: object = None) -> tuple:
         post_id = uuid.uuid4().hex[:7]
         url = f"https://old.reddit.com/r/Example/comments/{post_id}/a_title/"
 
@@ -237,14 +275,37 @@ class RedditThreadTest(_Session):
                 return _Response(403, "<html><title>Blocked</title></html>")
             return archive(request_url)
 
+        blocked = _Response(403, "<html><title>Blocked</title></html>")
         with (
             mock.patch("research._fetch._http_get", side_effect=http_get),
+            mock.patch(
+                "research._reddit._http_post", side_effect=live or (lambda *_a, **_k: blocked)
+            ),
             mock.patch("research._fetch.fetch_with_browser", return_value=_CHALLENGE_HTML),
             mock.patch("research._parallel.extract", side_effect=remote) as extract,
             mock.patch("research._reddit.time.sleep"),
         ):
             result = self.invoke("web", "fetch", "--", url)
         return result, extract, post_id
+
+    def test_live_thread_comes_from_reddit(self) -> None:
+        archive = mock.Mock(side_effect=AssertionError("archive not needed"))
+        result, extract, _ = self.fetch(archive, live=_live_reddit)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Live body", result.output)
+        self.assertIn("Top comment", result.output)
+        self.assertIn("> Reply", result.output)
+        archive.assert_not_called()
+        extract.assert_not_called()
+
+    def test_archive_reports_that_comments_may_be_missing(self) -> None:
+        def archive(request_url: str) -> _Response:
+            body = _ARCHIVED_POST if "/posts/" in request_url else _ARCHIVED_COMMENTS
+            return _Response(200, body, "application/json")
+
+        result, _, _ = self.fetch(archive)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("No comments in the Arctic Shift archive", result.output)
 
     def test_archive_overload_is_retried(self) -> None:
         calls: list[str] = []
