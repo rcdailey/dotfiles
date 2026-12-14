@@ -1,8 +1,13 @@
-"""Reddit thread retrieval: the Arctic Shift archive API first, reddit.com endpoints as fallback.
+"""Reddit thread retrieval from the Arctic Shift archive API.
 
-Reddit's own routes are hostile to unauthenticated clients: old.reddit.com redirects to a login
-wall, the .json API returns 403, and new-style thread pages are JavaScript shells. Arctic Shift
-archives posts and comments within minutes of creation and serves them as JSON.
+Reddit refuses logged-out clients on every route a plain HTTP client can use: old.reddit.com
+redirects to a login wall (since mid-2026), the .json API, comment partials, and our headless
+browser get HTTP 403, and thread feeds were retired in November 2026. Arctic Shift archives posts
+and comments within minutes of creation and serves them as JSON. When it cannot serve a thread,
+the caller's remote extractor reads the www.reddit.com page, which still renders for it.
+
+Arctic Shift collects through Reddit's Data API. Reddit announced the end of unregistered Data
+API access in 2027; if Arctic Shift loses access, threads are left to the remote extractor alone.
 """
 
 from __future__ import annotations
@@ -13,8 +18,6 @@ import time
 from urllib.parse import urlparse
 
 import click
-from lxml import etree
-from lxml import html as lxml_html
 
 from research._fetch import FetchError, fetch_response
 
@@ -26,8 +29,14 @@ _REDDIT_HOSTS = (
     "np.reddit.com",
 )
 _THREAD_PATH_RE = re.compile(r"^/r/([^/]+)/comments/([a-z0-9]+)", re.IGNORECASE)
-_ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 _ARCTIC_SHIFT_API = "https://arctic-shift.photon-reddit.com/api"
+# Arctic Shift answers HTTP 422 "Timeout. Maybe slow down a bit" to any request, even a lookup by
+# ID, in bursts of 20-30 seconds while overloaded. Retries spaced across a burst usually succeed;
+# the retries, shared by a thread's requests, leave room for the remote extractor within the
+# caller's 120s command timeout.
+_OVERLOADED_STATUS = 422
+_OVERLOAD_RETRY_DELAY = 10.0
+_OVERLOAD_RETRIES = 4
 
 
 def reddit_thread(url: str) -> tuple[str, str] | None:
@@ -40,15 +49,19 @@ def reddit_thread(url: str) -> tuple[str, str] | None:
 
 
 def fetch_thread(subreddit: str, post_id: str) -> str:
-    """Render a thread as markdown; raises FetchError when no source returns it."""
+    """Render a thread from the Arctic Shift archive as markdown.
+
+    Raises FetchError naming the www.reddit.com thread page as its `extract_url` when the archive
+    cannot serve the thread.
+    """
     try:
         return _fetch_arctic_shift_thread(subreddit, post_id)
     except FetchError as e:
-        click.echo(f"[Arctic Shift failed: {e}; falling back to reddit.com]", err=True)
-    try:
-        return _fetch_reddit_thread(subreddit, post_id)
-    except etree.XMLSyntaxError as e:
-        raise FetchError(f"no content extracted: {e}") from e
+        # A new error drops the archive's HTTP status: its 404 says nothing about the thread.
+        raise FetchError(
+            f"Arctic Shift: {e}",
+            extract_url=f"https://www.reddit.com/r/{subreddit}/comments/{post_id}/",
+        ) from e
 
 
 def _render_comment(author: str, score: object, date: str, body: str, depth: int) -> str:
@@ -68,13 +81,23 @@ def _utc_date(timestamp: object) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(float(timestamp or 0)))
 
 
-def _arctic_shift_json(path: str) -> list:
-    response = fetch_response(f"{_ARCTIC_SHIFT_API}{path}")
+def _arctic_shift_json(path: str, retries: int) -> tuple[list, int]:
+    """Return the response's data list and the overload retries left for the thread's requests."""
+    while True:
+        try:
+            response = fetch_response(f"{_ARCTIC_SHIFT_API}{path}")
+            break
+        except FetchError as e:
+            if e.status != _OVERLOADED_STATUS or retries == 0:
+                raise
+        retries -= 1
+        click.echo(f"[Arctic Shift overloaded; retrying in {_OVERLOAD_RETRY_DELAY:.0f}s]", err=True)
+        time.sleep(_OVERLOAD_RETRY_DELAY)
     try:
         data = json.loads(response.text).get("data")
     except (json.JSONDecodeError, AttributeError) as e:
         raise FetchError(f"Arctic Shift returned invalid JSON: {e}") from e
-    return data if isinstance(data, list) else []
+    return (data if isinstance(data, list) else []), retries
 
 
 def _arctic_shift_comments(children: list, depth: int, rendered: list[str]) -> None:
@@ -99,7 +122,7 @@ def _arctic_shift_comments(children: list, depth: int, rendered: list[str]) -> N
 
 def _fetch_arctic_shift_thread(subreddit: str, post_id: str) -> str:
     """Render a thread from the Arctic Shift archive; raises FetchError when it is not archived."""
-    posts = _arctic_shift_json(f"/posts/ids?ids={post_id}")
+    posts, retries = _arctic_shift_json(f"/posts/ids?ids={post_id}", _OVERLOAD_RETRIES)
     if not posts:
         raise FetchError("thread not in Arctic Shift archive")
     post = posts[0]
@@ -115,82 +138,7 @@ def _fetch_arctic_shift_thread(subreddit: str, post_id: str) -> str:
         parts.append(f"Link: {post['url']}")
     if post.get("selftext", "").strip():
         parts.append(post["selftext"].strip())
+    comments, _ = _arctic_shift_json(f"/comments/tree?link_id={post_id}&limit=9999", retries)
     rendered: list[str] = []
-    _arctic_shift_comments(
-        _arctic_shift_json(f"/comments/tree?link_id={post_id}&limit=9999"), 0, rendered
-    )
+    _arctic_shift_comments(comments, 0, rendered)
     return "\n\n".join(parts) + f"\n\n---\n\n{_comments_section(rendered)}"
-
-
-def _fetch_reddit_thread(subreddit: str, post_id: str) -> str:
-    """Fetch a thread from the reddit.com endpoints that still serve it without a login.
-
-    The post comes from the thread's Atom feed, which allows about one request per minute, and
-    the comments from the web client's comment partial.
-    """
-    try:
-        post = _reddit_post(subreddit, post_id)
-    except FetchError as e:
-        post = f"[post body unavailable: {e}]"
-    return f"{post}\n\n---\n\n{_reddit_comments(subreddit, post_id)}"
-
-
-def _block_text(element: lxml_html.HtmlElement) -> str:
-    """Join an element's top-level blocks (paragraphs, lists, quotes) with blank lines."""
-    for embedded in element.xpath(".//script | .//style"):
-        embedded.drop_tree()
-    blocks = [child.text_content() for child in element if isinstance(child.tag, str)]
-    text = "\n\n".join(_strip_lines(block) for block in blocks if block.strip())
-    return text or _strip_lines(element.text_content())
-
-
-def _strip_lines(text: str) -> str:
-    """Drop source-formatting indentation, which markdown would render as code blocks."""
-    return "\n".join(line.strip() for line in text.strip().splitlines())
-
-
-def _reddit_post(subreddit: str, post_id: str) -> str:
-    """Render a thread's title and body from its Atom feed, whose first entry is the post."""
-    feed = fetch_response(f"https://www.reddit.com/r/{subreddit}/comments/{post_id}/.rss")
-    root = etree.fromstring(feed.content)
-    post = root.find("atom:entry", _ATOM_NS)
-    if post is None:
-        raise FetchError("no content extracted: thread feed has no entries")
-    title = post.findtext("atom:title", "", _ATOM_NS).strip()
-    author = post.findtext("atom:author/atom:name", "", _ATOM_NS).strip()
-    published = post.findtext("atom:published", "", _ATOM_NS).strip()
-    parts = [f"# {title}", f"r/{subreddit} | {author} | {published}"]
-    content = post.findtext("atom:content", "", _ATOM_NS)
-    if content.strip():
-        wrapper = lxml_html.fragment_fromstring(content, create_parent="div")
-        # The feed appends a "submitted by ... [link] [comments]" trailer after the post body.
-        body = wrapper.find(".//div[@class='md']")
-        parts.append(_block_text(body if body is not None else wrapper))
-    return "\n\n".join(parts)
-
-
-def _reddit_comments(subreddit: str, post_id: str) -> str:
-    """Render the comment tree that Reddit's web client loads, nesting replies as quotes.
-
-    Reddit serves only the first batch of comments here; deeper "more replies" stay unloaded.
-    """
-    response = fetch_response(
-        f"https://www.reddit.com/svc/shreddit/comments/r/{subreddit}/t3_{post_id}"
-    )
-    tree = lxml_html.fromstring(response.text)
-    rendered: list[str] = []
-    for comment in tree.xpath("//shreddit-comment"):
-        thing_id = comment.get("thingid", "")
-        bodies = comment.xpath(f'.//div[@id="{thing_id}-comment-rtjson-content"]')
-        if not bodies:
-            continue
-        rendered.append(
-            _render_comment(
-                comment.get("author", "[deleted]"),
-                comment.get("score", "?"),
-                comment.get("created", "")[:10],
-                _block_text(bodies[0]),
-                int(comment.get("depth", "0")),
-            )
-        )
-    return _comments_section(rendered)

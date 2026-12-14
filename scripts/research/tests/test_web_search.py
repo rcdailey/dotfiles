@@ -219,5 +219,70 @@ class LocalFetchTest(_Session):
         clone.assert_not_called()
 
 
+_ARCHIVED_POST = '{"data": [{"title": "Archived title", "selftext": "Archived body"}]}'
+_ARCHIVED_COMMENTS = '{"data": []}'
+_OVERLOADED = '{"data": null, "error": "Timeout. Maybe slow down a bit"}'
+
+
+class RedditThreadTest(_Session):
+    """Reddit threads come from the Arctic Shift archive, else from their rendered reddit.com page;
+    old.reddit.com and Reddit's other routes refuse logged-out clients."""
+
+    def fetch(self, archive: object, remote: object = None) -> tuple:
+        post_id = uuid.uuid4().hex[:7]
+        url = f"https://old.reddit.com/r/Example/comments/{post_id}/a_title/"
+
+        def http_get(request_url: str, **_kwargs: object) -> _Response:
+            if "arctic-shift" not in request_url:
+                return _Response(403, "<html><title>Blocked</title></html>")
+            return archive(request_url)
+
+        with (
+            mock.patch("research._fetch._http_get", side_effect=http_get),
+            mock.patch("research._fetch.fetch_with_browser", return_value=_CHALLENGE_HTML),
+            mock.patch("research._parallel.extract", side_effect=remote) as extract,
+            mock.patch("research._reddit.time.sleep"),
+        ):
+            result = self.invoke("web", "fetch", "--", url)
+        return result, extract, post_id
+
+    def test_archive_overload_is_retried(self) -> None:
+        calls: list[str] = []
+
+        def archive(request_url: str) -> _Response:
+            calls.append(request_url)
+            if len(calls) == 1:
+                return _Response(422, _OVERLOADED, "application/json")
+            body = _ARCHIVED_POST if "/posts/" in request_url else _ARCHIVED_COMMENTS
+            return _Response(200, body, "application/json")
+
+        result, extract, _ = self.fetch(archive)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Archived body", result.output)
+        extract.assert_not_called()
+
+    def test_archive_failure_reads_the_www_reddit_page(self) -> None:
+        result, extract, post_id = self.fetch(
+            lambda _url: _Response(422, _OVERLOADED, "application/json"),
+            ["# Rendered thread"],
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("# Rendered thread", result.output)
+        extract.assert_called_once_with(f"https://www.reddit.com/r/Example/comments/{post_id}/")
+
+    def test_login_wall_is_unreachable_not_content(self) -> None:
+        wall = "To keep Reddit safe, accounts are required to access old Reddit. Log in."
+        extracted = {"results": [{"full_content": wall}]}
+        url = f"https://www.reddit.com/r/Example/{uuid.uuid4()}"
+        with (
+            mock.patch("research.web.fetch_markdown", side_effect=FetchError("HTTP 403", 403)),
+            mock.patch("research._parallel._post", return_value=extracted),
+        ):
+            result = self.invoke("web", "fetch", "--", url)
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("record the page as unreachable", result.output)
+        self.assertNotIn("Log in.", result.output)
+
+
 if __name__ == "__main__":
     unittest.main()
