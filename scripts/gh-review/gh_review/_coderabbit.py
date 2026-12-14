@@ -17,6 +17,9 @@ _FINDING_LOCATION = re.compile(r"<code>[^<]+:\d+(?:-\d+)?</code>\s*$")
 # Findings grouped by severity under "Actionable comments" have a summary whose only text is the
 # count; the severity is the alt text of a badge image: '<img alt="Major" src="..."/> 1'.
 _BADGE_ALT = re.compile(r"<img\b[^>]*\balt=\"([^\"]+)\"", re.IGNORECASE)
+# Under "Additional findings", each finding is its own block whose summary is a severity badge in
+# <sub> followed by the finding title: '<sub><picture><img alt="Major" .../></picture></sub> Title'.
+_SEVERITY_BADGE = re.compile(r"<sub><picture>.*?<img\b[^>]*\balt=\"([^\"]+)\"", re.IGNORECASE)
 _TAG = re.compile(r"<[^>]*>")
 _BARE_COUNT = re.compile(r"\d+")
 # The walkthrough comment collapses its merge-risk assessment: "Merge Risk: Moderate · ...".
@@ -29,6 +32,9 @@ def render_details(summary: str, in_kept: bool) -> str | None:
     badge = _BADGE_ALT.search(summary)
     if badge and _BARE_COUNT.fullmatch(text):
         return f"{badge.group(1)}: {text}"
+    severity = _SEVERITY_BADGE.match(summary)
+    if severity and text:
+        return f"{severity.group(1)}: {text}"
     if (
         _FINDINGS_GROUP.search(summary)
         or _FINDING_LOCATION.search(summary)

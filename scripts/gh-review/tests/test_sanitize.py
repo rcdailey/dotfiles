@@ -178,6 +178,44 @@ SEVERITY_GROUPED_REVIEW = textwrap.dedent("""\
     </h6>
     """)
 
+# Shape of a CodeRabbit review body listing additional findings one block each: the summary is a
+# severity badge followed by the finding title.
+ADDITIONAL_FINDINGS_REVIEW = textwrap.dedent("""\
+    ### Additional findings (2)
+
+    <details open>
+    <summary><sub><picture><source srcset="major-dark.svg" /><img alt="Major" src="major.svg" />\
+    </picture></sub> <strong>Name ADR 0003 in the rationale.</strong></summary>
+
+    <div><code>src/ext.ts</code>, lines <code>65–69</code> · <strong>Low value</strong></div>
+    <ul>
+    <li>Add ADR 0003 to this comment.</li>
+    </ul>
+
+    <details>
+    <summary><picture><img src="bot.svg" alt=""></picture> Prompt to fix issue</summary>
+    <dl><dd>
+
+    ```
+    Review comment at @src/ext.ts around lines 65 - 69
+    ```
+
+    </dd></dl>
+    </details>
+
+    </details>
+
+    <details>
+    <summary><sub><picture><img width="72" alt="Minor" src="minor.svg" /></picture></sub> \
+    <strong>Remove the success-log assertion.</strong></summary>
+
+    <div><code>src/consumer.spec.ts</code>, lines <code>180</code></div>
+    <ul>
+    <li>The payload assertions already verify reattachment.</li>
+    </ul>
+    </details>
+    """)
+
 # Shape of the CodeRabbit walkthrough comment: the merge-risk assessment is collapsed next to
 # boilerplate blocks.
 WALKTHROUGH = textwrap.dedent("""\
@@ -246,6 +284,17 @@ class SanitizeBotBodyTest(unittest.TestCase):
         self.assertIn("Two scripts started in the same second get the same RUN value.", text)
         self.assertIn("Scope the route preconditions to API cases.", text)
         self.assertIn("Apply the same API-case scope to item 5.", text)
+
+    def test_keeps_coderabbit_additional_findings_listed_one_per_block(self) -> None:
+        text = sanitize_bot_body(ADDITIONAL_FINDINGS_REVIEW, "coderabbitai[bot]")
+
+        self.assertIn("Major: Name ADR 0003 in the rationale.", text)
+        self.assertIn("src/ext.ts, lines 65–69", text)
+        self.assertIn("Add ADR 0003 to this comment.", text)
+        self.assertIn("Minor: Remove the success-log assertion.", text)
+        self.assertIn("The payload assertions already verify reattachment.", text)
+        self.assertNotIn("Prompt to fix issue", text)
+        self.assertNotIn("Review comment at", text)
 
     def test_drops_coderabbit_boilerplate_around_severity_groups(self) -> None:
         text = sanitize_bot_body(SEVERITY_GROUPED_REVIEW, "coderabbitai[bot]")
