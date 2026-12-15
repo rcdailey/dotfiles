@@ -216,6 +216,44 @@ ADDITIONAL_FINDINGS_REVIEW = textwrap.dedent("""\
     </details>
     """)
 
+# Shape of a CodeRabbit review body whose quiet-mode findings sit in one group: the summary is a
+# padded group badge, a separator, and the count.
+BADGE_COUNTED_GROUP_REVIEW = textwrap.dedent("""\
+    #### Inline Comments
+
+    <dl><dd>
+
+    <details>
+    <summary>&nbsp;&nbsp;<sub><picture><source srcset="additional-comments-dark.svg" />\
+    <img width="136" alt="Additional comments" src="additional-comments.svg" /></picture></sub> \
+    · 3</summary>
+
+    <dl><dd>
+    <ol>
+    <li><div><strong>Log the stored assignment-title change.</strong></div>
+    <div><code>src/link.service.ts</code>, lines <code>127</code> · <strong>Minor</strong></div>
+    <ul>
+    <li>This write has no matching state-change log.</li>
+    </ul>
+
+    <details>
+    <summary><picture><img src="bot.svg" alt=""></picture> Prompt to fix issue</summary>
+    <dl><dd>
+
+    ```
+    Review comment at @src/link.service.ts at line 127
+    ```
+
+    </dd></dl>
+    </details>
+    </li>
+    </ol>
+    </dd></dl>
+    </details>
+
+    </dd></dl>
+    """)
+
 # Shape of the CodeRabbit walkthrough comment: the merge-risk assessment is collapsed next to
 # boilerplate blocks.
 WALKTHROUGH = textwrap.dedent("""\
@@ -295,6 +333,15 @@ class SanitizeBotBodyTest(unittest.TestCase):
         self.assertIn("The payload assertions already verify reattachment.", text)
         self.assertNotIn("Prompt to fix issue", text)
         self.assertNotIn("Review comment at", text)
+
+    def test_keeps_coderabbit_findings_in_a_badge_counted_group(self) -> None:
+        text = sanitize_bot_body(BADGE_COUNTED_GROUP_REVIEW, "coderabbitai[bot]")
+
+        self.assertIn("Additional comments: 3", text)
+        self.assertIn("Log the stored assignment-title change.", text)
+        self.assertIn("src/link.service.ts, lines 127", text)
+        self.assertIn("This write has no matching state-change log.", text)
+        self.assertNotIn("Prompt to fix issue", text)
 
     def test_drops_coderabbit_boilerplate_around_severity_groups(self) -> None:
         text = sanitize_bot_body(SEVERITY_GROUPED_REVIEW, "coderabbitai[bot]")
