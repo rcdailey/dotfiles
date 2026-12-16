@@ -256,7 +256,8 @@ Staged candor:
 
 **Problem:** The text answers an objection or rejects an option that appears nowhere else, usually a
 leftover from an earlier draft. Remove the defense; if it holds a real claim, state the claim. Keep
-an objection the text attributes or answers in full, a tradeoff the reader faces, scope limits,
+an objection the text attributes or answers in full, a tradeoff the reader faces, an answer to a
+"why not just X" the reader would likely ask, approaches the writer actually tried, scope limits,
 legal or safety notices, corrections, replies, and FAQ answers. A direct negative claim such as
 `the API is not thread-safe` is not this pattern. Several unrelated rejections in a row are a
 stronger sign than one.
