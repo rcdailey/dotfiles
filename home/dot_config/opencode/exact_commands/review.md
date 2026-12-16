@@ -158,6 +158,9 @@ Limit: {what stayed unverified and whether it changes the verdict; omit when not
 
 - A reviewer `Blocked` return replaces the verdict word with `**Blocked.**` and the reason in plain
   words. Never relay or suggest "request changes"; that call is the user's.
+- When the verdict and the pending comments leave the user's GitHub action unclear, such as
+  `Comment` with nothing pending or a finding held on a PR below, end the verdict sentence with that
+  action: which PR to act on, and whether to approve now or after an answer.
 - One bullet per finding, 1-2 sentences, priority and disposition preserved one to one. Preserve the
   source: `new` and `pending` are yours; `by @login` names who already raised it, appending
   `(resolved)` when the thread is resolved; `on #N` names the PR below in the stack that holds it.

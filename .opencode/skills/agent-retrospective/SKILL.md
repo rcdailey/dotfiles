@@ -36,12 +36,16 @@ says otherwise. Run independent searches in parallel. Collect:
   free-text answers that question or object instead of choosing, then check what the agent did next.
 - **Recurring tool errors:** `tools --status error` without `--roots` so subagents count; group by
   error. Permission denials, invalid tool names or arguments, and repeated failed fetches point at
-  permissions, tool descriptions, or prompts.
+  permissions, tool descriptions, or prompts. After each denial, read the agent's next calls: a
+  variant of the denied command that succeeded marks a hole in the permission pattern.
 - **Rejections from checking tools:** tools that validate agent output (closing reports, gates)
   return rejections with completed status, so the error search misses them. Read their output with
   `tools --name <tool> --output` without `--roots` so subagents count, and check each rejection
   against what the agent actually did; a rejection of valid work is a tool bug.
 - **Reply shape:** `replies --json` piped into jq, for length, labels, and how turns end.
+- **Text for third parties:** when the focus covers agents that write for people outside the session
+  (PR comments, tickets, messages), extract that text from their tool inputs (`tools --json --full`
+  piped into jq) and read it; those readers never complain in the session.
 
 ## 2. Causes
 
