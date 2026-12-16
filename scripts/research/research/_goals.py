@@ -104,6 +104,13 @@ def check_report(report: list[dict]) -> list[str]:
     goals = get_goals()
     read = {url_key(u) for u in get_sources()}
     ordinary_left = max(WARNING_AT - get_count(get_cache()), 0)
+    # Researchers report sources they never tried as not_found to close early. Whether a source
+    # was tried is not recorded, so the check forces one reconsideration rather than a verdict,
+    # and only while a rejection remains, so an honest not_found never ends up as an error.
+    reconsider_not_found = (
+        ordinary_left and not _not_found_questioned() and rejections() < MAX_REJECTIONS
+    )
+    questioned_not_found = False
     problems: list[str] = []
     reported: set[int] = set()
     for entry in report:
@@ -128,8 +135,15 @@ def check_report(report: list[dict]) -> list[str]:
             if kind == "out_of_budget" and ordinary_left:
                 problems.append(
                     f"goal {number}: reported out of budget, but {ordinary_left} ordinary budget "
-                    "calls remain; spend them on this goal or report what was searched as "
-                    "not_found"
+                    "calls remain; spend them on this goal"
+                )
+            elif kind == "not_found" and reconsider_not_found:
+                questioned_not_found = True
+                problems.append(
+                    f"goal {number}: reported not_found while {ordinary_left} ordinary budget "
+                    "calls remain; not_found means searches show the evidence does not exist. "
+                    "Read any unread result below that could answer it and try any source you "
+                    "know of but have not tried; if none remains, report it again unchanged"
                 )
             elif kind not in ("not_found", "out_of_budget"):
                 problems.append(f"goal {number}: gap kind must be not_found or out_of_budget")
@@ -138,7 +152,20 @@ def check_report(report: list[dict]) -> list[str]:
     problems.extend(
         f"goal {n}: missing from the report" for n in range(1, len(goals) + 1) if n not in reported
     )
+    if questioned_not_found:
+        _mark_not_found_questioned()
     return problems
+
+
+def _not_found_questioned() -> bool:
+    key = _key("not_found_questioned")
+    return bool(get_cache().get(key, False)) if key else False
+
+
+def _mark_not_found_questioned() -> None:
+    key = _key("not_found_questioned")
+    if key:
+        get_cache().set(key, True, expire=_EXPIRY_SECONDS)
 
 
 def record_rejection() -> int:

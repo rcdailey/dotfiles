@@ -99,6 +99,13 @@ def cli() -> None:
     """Web search via Parallel with local-first page fetching."""
 
 
+def _split_commas(
+    _ctx: click.Context, _param: click.Parameter, values: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Accept "a.com,b.com" as two domains; agents often send a list as one joined string."""
+    return tuple(part.strip() for value in values for part in value.split(",") if part.strip())
+
+
 @cli.command(name="search")
 @click.argument("query")
 @click.option("--max-results", type=click.IntRange(min=1, max=20), default=DEFAULT_MAX_RESULTS)
@@ -106,12 +113,14 @@ def cli() -> None:
     "--domain",
     "domains",
     multiple=True,
+    callback=_split_commas,
     help="only return results from this domain, domain/path prefix, or suffix such as .gov",
 )
 @click.option(
     "--exclude-domain",
     "exclude_domains",
     multiple=True,
+    callback=_split_commas,
     help="drop results from this domain, prefix, or suffix; applies within --domain too",
 )
 @click.option(
@@ -340,20 +349,20 @@ def fetch_cmd(
                 ref = parts[3]
                 file_path = "/".join(parts[4:])
                 from research.scout._clone import ensure_ref, ensure_repo
+                from research.scout._common import file_text
 
                 repo_dir = ensure_repo(owner, repo_name)
                 sha = ensure_ref(owner, repo_name, ref)
                 result_proc = subprocess.run(
                     ["git", "show", f"{sha}:{file_path}"],
                     capture_output=True,
-                    text=True,
                     cwd=repo_dir,
                     check=False,
                 )
                 if result_proc.returncode != 0:
                     click.echo(f"error: file not found: {file_path} at ref {ref}", err=True)
                     sys.exit(1)
-                content = f"Source: {url}\n\n{result_proc.stdout}"
+                content = f"Source: {url}\n\n{file_text(result_proc.stdout, file_path)}"
                 _emit_retrieved_output(content, [url], find, context, max_chars, offset)
                 return
 

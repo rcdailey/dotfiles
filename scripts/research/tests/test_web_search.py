@@ -6,6 +6,7 @@ import unittest
 import uuid
 from unittest import mock
 
+from _repo import repo_with
 from click.testing import CliRunner
 from research._fetch import FetchError
 from research._parallel import ParallelError
@@ -62,6 +63,24 @@ class SearchTest(_Session):
         self.assertIn("budget call 1 of", result.output)
         self.assertEqual(result.output.count("Discovered:"), 6)
         self.assertIn("[3 duplicate or mirrored results hidden]", result.output)
+
+    def test_comma_separated_domains_are_separate_filters(self) -> None:
+        with mock.patch("research._parallel._post", return_value={"results": []}) as post:
+            result = self.invoke(
+                "web",
+                "search",
+                "--domain",
+                "vite.dev, github.com/vitejs",
+                "--exclude-domain",
+                "a.example,b.example",
+                "--",
+                f"query {uuid.uuid4()}",
+            )
+        self.assertEqual(result.exit_code, 0, result.output)
+        _, body, _ = post.call_args.args
+        policy = body["advanced_settings"]["source_policy"]
+        self.assertEqual(policy["include_domains"], ["vite.dev", "github.com/vitejs"])
+        self.assertEqual(policy["exclude_domains"], ["a.example", "b.example"])
 
     def test_tracking_parameters_do_not_repeat_a_page(self) -> None:
         result = self.search(
@@ -218,6 +237,30 @@ class LocalFetchTest(_Session):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("# Home", result.output)
         clone.assert_not_called()
+
+
+class GitHubBinaryFileTest(_Session):
+    """Binary repository files are reported as unreadable, not crashed on."""
+
+    def test_binary_file_at_a_ref_is_reported_as_binary(self) -> None:
+        clone, sha = repo_with(self, "logo.png", b"\x89PNG\r\n\x1a\n\x00\x00")
+        repo = f"acme/{uuid.uuid4()}"
+        reads = {
+            "file URL": ("web", "fetch", "--", f"https://github.com/{repo}/blob/main/logo.png"),
+            "repository file": ("scout", "cat", "--ref", "main", "--", repo, "logo.png"),
+        }
+        for name, args in reads.items():
+            with (
+                self.subTest(name),
+                mock.patch("research.scout._clone.ensure_repo", return_value=clone),
+                mock.patch("research.scout._clone.ensure_ref", return_value=sha),
+                mock.patch("research.scout.local.ensure_repo", return_value=clone),
+                mock.patch("research.scout.local.ensure_ref", return_value=sha),
+            ):
+                result = self.invoke(*args)
+            self.assertIsInstance(result.exception, SystemExit, result.output)
+            self.assertEqual(result.exit_code, 1, result.output)
+            self.assertIn("error: binary file: logo.png", result.output)
 
 
 _ARCHIVED_POST = '{"data": [{"title": "Archived title", "selftext": "Archived body"}]}'

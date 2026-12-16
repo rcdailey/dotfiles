@@ -13,7 +13,7 @@ from research._render import DEFAULT_MAX_CHARS, truncate_output
 from research._source_ledger import record_visible_sources
 from research.scout import cli
 from research.scout._clone import current_head, ensure_ref, ensure_repo
-from research.scout._common import github_url, parse_repo
+from research.scout._common import file_text, github_url, parse_repo
 
 # Map common file extension aliases to ripgrep type names.
 # Only applied on the rg --type= path; git-grep uses raw extension globs.
@@ -269,18 +269,17 @@ def cat_cmd(
         result = subprocess.run(
             ["git", "show", f"{sha}:{path}"],
             capture_output=True,
-            text=True,
             cwd=repo_dir,
             check=False,
         )
         if result.returncode != 0:
-            err = result.stderr.strip()
+            err = result.stderr.decode(errors="replace").strip()
             if "does not exist" in err or "Invalid object" in err:
                 click.echo(f"error: file not found at ref {ref}: {path}", err=True)
             else:
                 click.echo(f"error: could not read file: {err}", err=True)
             sys.exit(1)
-        content = result.stdout
+        content = file_text(result.stdout, path)
     else:
         source_ref = current_head(repo_dir)
         file_path = repo_dir / path
@@ -291,11 +290,7 @@ def cat_cmd(
             click.echo(f"error: not a file: {path}", err=True)
             sys.exit(1)
 
-        try:
-            content = file_path.read_text()
-        except UnicodeDecodeError:
-            click.echo(f"error: binary file: {path}", err=True)
-            sys.exit(1)
+        content = file_text(file_path.read_bytes(), path)
 
     all_lines = content.split("\n")
     total = len(all_lines)
