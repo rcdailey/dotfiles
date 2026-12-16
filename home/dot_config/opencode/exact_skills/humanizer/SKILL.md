@@ -218,10 +218,9 @@ Aphorism:
 
 **Watch for:** `I'm thrilled to announce`, `Let's dive in`, `let's explore`,
 `let's break this down`, `here's what you need to know`, `now let's look at`, `without further ado`,
-`heads up`, `quick note`, `before I forget`, `Honestly?`, `Look`, `Here's the thing`,
-`The thing is`, `Let's be honest`, `Real talk`, and casual versions such as "one thing that bit me,
-so pay attention"; "the part" in place of a named thing: `the hard part is`, `the new part is that`,
-`the part that matters is`, `the part worth X`
+`Honestly?`, `Look`, `Here's the thing`, `The thing is`, `Let's be honest`, `Real talk`, and casual
+versions such as "one thing that bit me, so pay attention"; "the part" in place of a named thing:
+`the hard part is`, `the new part is that`, `the part that matters is`, `the part worth X`
 
 **Problem:** The writer announces the point or stages a moment of candor instead of making the
 point. Remove the run-up, not just its tone. "Honestly" or "look" inside a casual sentence is
@@ -384,9 +383,9 @@ The fact underneath is usually sound. Keep it and remove the dressing.
 
 #### 12. Overused AI words
 
-**Watch for:** `actually`, `additionally`, `align with`, `bolstered`, `crucial`, `deep dive`,
-`delve`, `enduring`, `enhance`, `garner`, figurative `gate`, `gated`, or `gating`, `highlight` as a
-verb, `interplay`, `intricate` or `intricacies`, `key` as an adjective, abstract `landscape`,
+**Watch for:** `additionally`, `align with`, `bolstered`, `crucial`, `deep dive`, `delve`,
+`enduring`, `enhance`, `garner`, figurative `gate`, `gated`, or `gating`, `highlight` as a verb,
+`interplay`, `intricate` or `intricacies`, `key` as an adjective, abstract `landscape`,
 `meaningful`, `meticulous` or `meticulously`, `pivotal`, `quietly`, figurative `robust`, `showcase`,
 abstract `tapestry`, `testament`, `underscore` as a verb, `valuable`, `vibrant`
 
