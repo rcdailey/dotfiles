@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import os
 import re
 import time
 from http import HTTPStatus
@@ -91,24 +90,6 @@ def _error_message(errors: list) -> str:
     )
 
 
-def _get_auth_header() -> dict:
-    """Return Authorization header dict based on available credentials.
-
-    Priority: LINEAR_API_KEY env var > OAuth access token > stored API key.
-    Dies with a clear message if none are available.
-    """
-    api_key = os.environ.get("LINEAR_API_KEY")
-    if api_key:
-        return {"Authorization": api_key}
-    tokens = _auth.load_tokens()
-    if tokens and tokens.get("auth_type") == "api_key" and tokens.get("api_key"):
-        return {"Authorization": tokens["api_key"]}
-    token = _auth.get_access_token(tokens)
-    if not token:
-        raise LinearError("not authenticated; run 'linear auth login' or set LINEAR_API_KEY")
-    return {"Authorization": f"Bearer {token}"}
-
-
 def _rate_limit_warning(headers: http.client.HTTPMessage) -> str | None:
     """Describe the first of Linear's hourly budgets that is running low, if any.
 
@@ -145,25 +126,16 @@ def _warn_rate_limit(response: _http.Response) -> None:
 
 
 def _request(query: str, variables: dict | None) -> dict:
-    """Send a GraphQL document and return the decoded body; HTTP failures raise LinearError.
-
-    Retries once on 401 by refreshing the OAuth token.
-    """
-    headers = {**_get_auth_header(), "Content-Type": "application/json"}
+    """Send a GraphQL document and return the decoded body; HTTP failures raise LinearError."""
     payload: dict = {"query": query}
     if variables:
         payload["variables"] = variables
     body = json.dumps(payload).encode()
 
     retry = not _is_mutation(query)
-    response = _send(body, headers, retry=retry)
-
-    # Refresh only when the request used the stored OAuth token; retrying an API-key request with
-    # it would silently switch workspaces.
-    oauth_token = headers["Authorization"].removeprefix("Bearer ")
-    if response.status == HTTPStatus.UNAUTHORIZED and oauth_token != headers["Authorization"]:
-        headers["Authorization"] = f"Bearer {_auth.refresh_access_token(oauth_token)}"
-        response = _send(body, headers, retry=retry)
+    response = _auth.send_authorized(
+        lambda auth: _send(body, {**auth, "Content-Type": "application/json"}, retry=retry)
+    )
 
     if response.status >= HTTPStatus.BAD_REQUEST:
         try:
