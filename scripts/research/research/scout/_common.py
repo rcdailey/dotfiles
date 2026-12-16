@@ -6,7 +6,17 @@ import datetime
 
 import click
 
-from research._errors import die  # noqa: F401
+from research._errors import die
+
+
+def file_text(data: bytes, path: str) -> str:
+    """Decode a repository file with universal newlines, as text-mode reads did; exit with an
+    error for binary files, which are not text."""
+    try:
+        text = data.decode()
+    except UnicodeDecodeError:
+        die(f"binary file: {path}")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def parse_repo(repo: str) -> tuple[str, str]:

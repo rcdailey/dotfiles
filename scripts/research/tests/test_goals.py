@@ -3,14 +3,12 @@
 import contextlib
 import json
 import os
-import subprocess
-import tempfile
 import unittest
 import uuid
-from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
+from _repo import repo_with
 from click.testing import CliRunner
 from research.cli import cli
 
@@ -129,16 +127,50 @@ class GoalsTest(_Session):
                 self.assertIn(unread_url, result.output)
                 self.assertNotIn("## Sources", result.output)
 
-        read_url, _ = self.start_session()
-        accepted = self.close(
+    def test_not_found_while_budget_remains_is_reconsidered_once(self) -> None:
+        read_url, unread_url = self.start_session()
+        report = (
             {"goal": 1, "status": "supported", "sources": [read_url]},
             {"goal": 2, "status": "gap", "kind": "not_found", "reason": "no source states it"},
         )
+        rejected = self.close(*report)
+        self.assertIn("Report rejected (1 of 2)", rejected.output)
+        self.assertIn("goal 2: reported not_found while", rejected.output)
+        self.assertIn(unread_url, rejected.output)
+
+        accepted = self.close(*report)
         self.assertIn("## Goals", accepted.output)
         self.assertIn(f"supported: {read_url}", accepted.output)
         self.assertIn("gap (not_found): no source states it", accepted.output)
         self.assertIn(f"1. {read_url}", accepted.output)
         self.assertNotIn("Kind: coverage", accepted.output)
+
+    def test_not_found_is_questioned_after_an_unrelated_rejection(self) -> None:
+        read_url, _ = self.start_session()
+        supported = {"goal": 1, "status": "supported", "sources": [read_url]}
+        self.assertIn("goal 2: missing from the report", self.close(supported).output)
+        not_found = {"goal": 2, "status": "gap", "kind": "not_found", "reason": "searched"}
+        rejected = self.close(supported, not_found)
+        self.assertIn("goal 2: reported not_found while", rejected.output)
+
+    def test_not_found_is_accepted_once_ordinary_calls_are_spent(self) -> None:
+        self.invoke("plan", "--", "goal one")
+        for _ in range(17):
+            self.assertEqual(self.search("https://example.com/a").exit_code, 0)
+        result = self.close(
+            {"goal": 1, "status": "gap", "kind": "not_found", "reason": "no source states it"}
+        )
+        self.assertIn("## Goals", result.output)
+
+    def test_goals_sent_as_one_json_encoded_list_are_refused(self) -> None:
+        refused = self.invoke("plan", "--", '["goal one", "goal two"')
+        self.assertEqual(refused.exit_code, 2, refused.output)
+        self.assertIn("separate goals", refused.output)
+        self.assertIn("research_plan", self.search("https://example.com/a").output)
+
+        accepted = self.invoke("plan", "--", "[Linux] does tool X support Y")
+        self.assertEqual(accepted.exit_code, 0, accepted.output)
+        self.assertIn("1. [Linux] does tool X support Y", accepted.output)
 
     def test_out_of_budget_is_allowed_once_ordinary_calls_are_spent(self) -> None:
         self.invoke("plan", "--", "goal one")
@@ -149,32 +181,14 @@ class GoalsTest(_Session):
         )
         self.assertIn("## Goals", result.output)
 
-    def clone_with(self, path: str, text: str) -> tuple[Path, str]:
-        """Return a local git repository holding one committed file, and the commit's SHA."""
-        repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (repo / path).write_text(text)
-
-        def git(*args: str) -> str:
-            done = subprocess.run(
-                ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            return done.stdout.strip()
-
-        git("init", "-q")
-        git("add", path)
-        git("commit", "-q", "-m", "init")
-        return repo, git("rev-parse", "HEAD")
-
     def test_github_reads_count_as_read(self) -> None:
         repo_url = f"https://github.com/acme/{uuid.uuid4()}"
         file_url = f"{repo_url}/blob/main/Guide.md"
         # A document that links to its own anchor, read through `find`.
-        clone, sha = self.clone_with(
-            "Guide.md", f"# Guide\n\nSee [actions]({file_url}#performing-an-action).\n\nOther.\n"
+        clone, sha = repo_with(
+            self,
+            "Guide.md",
+            f"# Guide\n\nSee [actions]({file_url}#performing-an-action).\n\nOther.\n",
         )
         meta = {"name": "widget", "default_branch": "main"}
         cases = {
@@ -198,7 +212,7 @@ class GoalsTest(_Session):
         }
         for name, (url, options, patches) in cases.items():
             with self.subTest(name):
-                self.start_session()
+                read_url, _ = self.start_session()
                 with contextlib.ExitStack() as stack:
                     for target, fake in patches.items():
                         stack.enter_context(mock.patch(target, fake))
@@ -206,7 +220,7 @@ class GoalsTest(_Session):
                 self.assertEqual(fetched.exit_code, 0, fetched.output)
                 closed = self.close(
                     {"goal": 1, "status": "supported", "sources": [url]},
-                    {"goal": 2, "status": "gap", "kind": "not_found", "reason": "searched"},
+                    {"goal": 2, "status": "supported", "sources": [read_url]},
                 )
                 self.assertIn("## Goals", closed.output)
                 self.assertIn(f". {url}\n", closed.output)
