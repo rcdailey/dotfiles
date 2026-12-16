@@ -20,7 +20,7 @@ _CONTEXT_QUERY = textwrap.dedent("""\
         pullRequest(number:$number) {
           reviews(first:50, states:[PENDING]) { nodes { id } }
           reviewThreads(first:100) {
-            nodes { id comments(first:100) { nodes { databaseId } } }
+            nodes { id isOutdated comments(first:100) { nodes { databaseId } } }
           }
         }
       }
@@ -45,12 +45,12 @@ def _fetch_context(repo: str, number: int) -> tuple[list[str], list[dict[str, An
     return pending, pr["reviewThreads"]["nodes"]
 
 
-def _find_thread(threads: list[dict[str, Any]], comment_id: int) -> str | None:
-    """Return the node id of the thread containing a comment database id."""
+def _find_thread(threads: list[dict[str, Any]], comment_id: int) -> dict[str, Any] | None:
+    """Return the thread containing a comment database id."""
     for thread in threads:
         for comment in (thread.get("comments") or {}).get("nodes", []):
             if comment.get("databaseId") == comment_id:
-                return thread["id"]
+                return thread
     return None
 
 
@@ -141,8 +141,8 @@ def cli(
     except GhError as exc:
         die(str(exc))
 
-    thread_id = _find_thread(threads, comment_id)
-    if thread_id is None:
+    thread = _find_thread(threads, comment_id)
+    if thread is None:
         die(
             f"comment {comment_id} is not a review comment on {repo}#{number} "
             "(conversation comments do not support threaded replies)"
@@ -159,7 +159,7 @@ def cli(
 
     mutation_input = {
         "pullRequestReviewId": review_id,
-        "pullRequestReviewThreadId": thread_id,
+        "pullRequestReviewThreadId": thread["id"],
         "body": body,
     }
     try:
@@ -173,3 +173,7 @@ def cli(
     click.echo(f"url: {comment['url']}")
     click.echo(f"review: {review.get('id', review_id)}")
     click.echo(f"state: {review.get('state', 'PENDING')}")
+    if thread.get("isOutdated"):
+        click.echo(
+            "warning: thread is outdated; GitHub shows this reply collapsed under the old code"
+        )
