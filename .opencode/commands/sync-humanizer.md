@@ -68,7 +68,13 @@ Merge contract:
 - Do not import upstream frontmatter, voice calibration, invocation modes, process/output ceremony,
   or duplicated showcase examples.
 - Keep the upstream reference attribution once.
-- When uncertain whether wording carries detection behavior, retain it.
+- When uncertain whether wording carries detection behavior, retain it, unless it fails the voice
+  check below.
+- Voice check: compare every watch term, rule, and example in the catalog (new, changed, or kept
+  from earlier syncs) against the User Voice Profile. When one flags a phrase or habit the profile
+  prescribes, remove the term or rule, or rewrite the example to show the same distinction without
+  that phrase, and report it. Profile precedence is not enough: the catalog still drives edits to
+  the user's own drafts. When the overlap is partial, ask the user.
 
 ### 6. Review
 
@@ -78,6 +84,7 @@ Read the file yourself and verify:
 - Every upstream numbered pattern exists as an individual local section in the same order
 - Every pattern has its problem and a compact example; applicable watch terms and exceptions remain
 - Upstream source-fidelity, false-positive, and human-writing safeguards remain
+- No catalog watch term, rule, or example flags a phrase or habit the User Voice Profile prescribes
 - No upstream voice calibration, invocation modes, output ceremony, or showcase duplication leaked
   into local-owned sections
 - No double blank lines or formatting artifacts
@@ -88,15 +95,16 @@ and review again.
 ### 7. Report
 
 Tell the user what was synced: new or modified patterns, safeguards, examples, and structural
-changes. Call out upstream content intentionally omitted as duplication or runtime ceremony. Give
-the `Upstream: blader/humanizer@<sha>` line for the newest reviewed upstream commit; the commit that
-lands the sync ends its message with it.
+changes. Call out upstream content intentionally omitted as duplication or runtime ceremony, and
+catalog items removed by the voice check. Give the `Upstream: blader/humanizer@<sha>` line for the
+newest reviewed upstream commit; the commit that lands the sync ends its message with it.
 
 ## Rules
 
 - MUST use `gh api` to fetch the upstream file (not webfetch or git clone)
 - MUST preserve all local-owned sections, especially the marked user voice block
-- MUST preserve upstream detection behavior; effectiveness outranks token reduction
+- MUST preserve upstream detection behavior except where it fails the voice check; effectiveness
+  outranks token reduction
 - MUST NOT collapse numbered patterns into categories or remove their calibration examples
 - MUST edit the local skill surgically; MUST NOT overwrite it with the upstream file
 - MUST NOT commit changes; leave that to the user
