@@ -98,14 +98,16 @@ implementation.
   ```
 
 - Include an alternative only when a reasonable person might choose it; otherwise omit its line.
-  Explain alternatives only when the user disagrees or asks. "Yes" accepts every recommendation.
-  Every option must preserve settled scope and safety invariants.
+  Explain alternatives only when the user disagrees or asks. Word each question so "yes" accepts its
+  recommendation; "Yes" to the round accepts every recommendation. Every option must preserve
+  settled scope and safety invariants.
 
 - Load the `domain-modeling` skill. Update the glossary when the interview settles a term; put
   decision records the interview settles into the plan's work, written after approval.
 
-- The interview ends when no open decision remains and nothing is silently assumed. A change with no
-  open decision needs no questions.
+- The interview ends when no open decision remains, every fact is looked up, and nothing is silently
+  assumed. Listing a fact as unverified does not count as looking it up. A change with no open
+  decision needs no questions.
 
 ## Plan contract
 
