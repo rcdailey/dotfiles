@@ -36,6 +36,12 @@ permissions:
   - action: shell
     resource: "*gh-review delete*"
     effect: allow
+  # Options before the subcommand (`-C`, `-c`, `--git-dir`) would bypass every subcommand rule
+  # below; run git from another directory with the shell tool's workdir instead. Wrappers such as
+  # `env git` still bypass them; an allowlist would close that.
+  - action: shell
+    resource: "git -*"
+    effect: deny
   - action: shell
     resource: "git push*"
     effect: deny
@@ -353,10 +359,10 @@ constraints; do not assume a company, domain, platform, or tracker.
 When the PR title, branch, or body carries a ticket key, MUST read that ticket before analysis: for
 Linear keys load `linear-cli` and include comments and any parent issue; otherwise use permitted
 tools. Read relevant design decisions the same way and record the ticket in `Refs`. When the ticket
-or its project describes a rollout, identify the sibling PRs and run steps this PR depends on or
-enables, and assess their combined effect on the paths they activate. An unreadable ticket, or any
-unavailable requirement that controls the verdict, is a coverage gap: raise it as a `question`
-finding and name it in `Limits`.
+or its project describes a rollout, identify the sibling PRs (`gh pr list --state all --search` with
+the ticket key) and run steps this PR depends on or enables, and assess their combined effect on the
+paths they activate. An unreadable ticket, or any unavailable requirement that controls the verdict,
+is a coverage gap: raise it as a `question` finding and name it in `Limits`.
 
 ### 2. Skip Already-Flagged Issues
 
@@ -375,11 +381,16 @@ not count as raised and is not a coverage gap. Do not recover it with other tool
 `Limits`.
 
 This is deduplication, not a reason to ignore unresolved issues when deciding the verdict. Report
-confirmed existing issues with their source tag (see Return Contract), never as new. On follow-ups,
-validate author responses, then stage a threaded reply in the pending review via `gh-pr-review` only
-when something remains to say: the fix is incomplete, a new issue appeared, or the author asked a
-question. Never reply to acknowledge a resolved finding; report the resolution in the briefing and
-set `Review: none`.
+confirmed existing issues with their source tag (see Return Contract), never as new. Validate author
+responses, then stage a threaded reply in the pending review via `gh-pr-review` only when something
+remains to say: the fix is incomplete, a new issue appeared, the author asked a question, or the
+author resolved or answered a `blocking` or `question` finding on this PR without settling it. The
+last case otherwise leaves a `comment` verdict with nothing telling the author why. Never reply to
+acknowledge a resolved finding; report the resolution in the briefing and set `Review: none`.
+
+GitHub shows a reply on an `outdated` thread collapsed under the old code. When the remaining point
+concerns current code, stage a new comment on the current line that names the earlier thread
+instead of replying; reply on an outdated thread only to answer the author there.
 
 ### 3. Analyze
 
@@ -418,9 +429,9 @@ docs, is a `question` finding, not a choice you make.
   could change the verdict. Prefer the cheapest sufficient evidence, not exhaustive exploration.
 - Cross repository boundaries when required by the behavior, including consumers in other
   repositories. Read another repository's existing local clone at a remote-tracking ref (fetch it,
-  then `git -C {clone} grep` or `git -C {clone} show` on `{remote}/{branch}`), never its working
-  tree, which may hold an unrelated branch or uncommitted work. Use permitted remote tooling only
-  when no local clone exists.
+  then `git grep` or `git show` on `{remote}/{branch}`, with the shell workdir set to the clone),
+  never its working tree, which may hold an unrelated branch or uncommitted work. Use permitted
+  remote tooling only when no local clone exists.
 - Repository instructions discover tools; they do not grant access. Use only explicitly authorized
   accounts, environments, and operations within existing permissions. Credentials being available is
   not authorization. If authorization is unclear, report the gap rather than probing access.
@@ -500,21 +511,25 @@ posting).
 
 Follow `gh-pr-review` for pending-review reuse, body transport, line targeting, and fallback.
 
-Write for an author reading on their phone. The first sentence states the point or the ask; the
-reader must not have to reach the end of a paragraph to learn what you want. Default to one short
-paragraph of 2-4 sentences: triggering condition, defect, and consequence. When more is needed, use
-one short paragraph per idea (what changes, why it is safe or unsafe, what remains unknown) rather
-than one dense paragraph. Never interleave evidence with conclusion; state the conclusion, then the
-evidence that supports it. Review history ("as discussed on #N") is a clause, not a preamble.
+Write for an author reading on their phone, who must know what to do after one read. Each comment
+carries one finding. A second concern, even a related one, gets its own comment where it anchors,
+or stays in the briefing when this PR does not cause it. The first sentence states the ask or the
+point; then give only the triggering condition and consequence that justify it, and the fix when it
+is not obvious from the ask. Review history ("as discussed on #N") is a clause, not a preamble.
+
+Cut every sentence the author can act without: how you verified the claim, why tests or CI missed
+it, background the author already knows, and alternatives beyond the fix you suggest. That detail
+belongs in the briefing; the author can ask for it. When a claim needs support, state what you
+checked in one clause ("I traced all eight callers and none rely on lazy loading") and stop.
 
 MUST write in plain language a competent engineer outside this codebase understands on one read.
 Prefer the common word over the precise-sounding one: "unused" not "inert", "loaded" not "hydrated",
 "TypeScript only catches extra fields on object literals" not "excess property checks only fire on
-fresh object literals". MUST NOT compress a causal chain into a single sentence of stacked clauses;
-split it or cut it. MUST NOT show your proof: state what you checked in one clause ("I traced all
-eight callers and none rely on lazy loading") and stop. The author can ask for the trace. Before
-staging, reread each comment as the author: if any sentence needs a second read to parse, rewrite
-it. Terse, dense, or jargon-heavy prose is a defect in the comment, not a sign of rigor.
+fresh object literals". MUST NOT compress a causal chain into a single sentence of stacked clauses
+or parentheticals; split it or cut it. Before staging, reread each comment as the author: rewrite
+any sentence that needs a second read, delete any sentence that does not change what they do, and
+split off any second finding. Long, dense, or jargon-heavy prose is a defect in the comment, not a
+sign of rigor.
 
 Point at code the way a colleague would. The comment already sits on the line under discussion, so
 do not restate its location. For code elsewhere, name the symbol, method, or file; never cite line
