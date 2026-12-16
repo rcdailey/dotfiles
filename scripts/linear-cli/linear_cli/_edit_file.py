@@ -14,10 +14,10 @@ hash to it. A later view never overwrites such a file.
 from __future__ import annotations
 
 import hashlib
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from linear_cli._config import scratch_dir
 from linear_cli._errors import LinearError
 
 
@@ -31,13 +31,6 @@ class EditFile:
     body: str
 
 
-def edit_dir() -> Path:
-    """Return the edit-file directory, preferring OpenCode's pre-approved temp directory."""
-    tmp = Path(tempfile.gettempdir())
-    opencode_tmp = tmp / "opencode"
-    return (opencode_tmp if opencode_tmp.is_dir() else tmp) / "linear"
-
-
 def write_edit_file(identifier: str, title: str, body: str) -> tuple[Path, str | None]:
     """Write the entity's edit file; return its path and a warning for the caller to print.
 
@@ -46,7 +39,7 @@ def write_edit_file(identifier: str, title: str, body: str) -> tuple[Path, str |
     still apply; otherwise it moves to the first free `<identifier>.local[-N].md` beside the fresh
     file, so no edits are lost.
     """
-    path = edit_dir() / f"{identifier}.md"
+    path = scratch_dir() / f"{identifier}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     # Editors format Markdown on save (OpenCode runs rumdl through md-format). Rumdl honors a
     # nearer config's exclude even for named files, so formatting cannot rewrite Linear content.

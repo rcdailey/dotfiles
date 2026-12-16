@@ -1,7 +1,9 @@
-"""Keep-alive HTTP POST client on the standard library.
+"""Keep-alive HTTP client on the standard library.
 
 httpx cost about 45ms of import time per invocation versus about 12ms for http.client and ssl.
-The CLI only POSTs JSON or form bodies to two Linear endpoints, so it does not need more.
+The CLI POSTs JSON or form bodies to two Linear endpoints and GETs uploaded files, so it does not
+need more. Responses are read whole into memory, which suits API bodies and issue attachments
+but not multi-gigabyte files.
 """
 
 from __future__ import annotations
@@ -35,7 +37,17 @@ class Response:
 
 
 def post(url: str, body: bytes, headers: dict[str, str]) -> Response:
-    """POST over a per-host connection reused for the life of the process.
+    """POST over a per-host connection; see ``_request``."""
+    return _request("POST", url, body, headers)
+
+
+def get(url: str, headers: dict[str, str]) -> Response:
+    """GET over a per-host connection without following redirects; see ``_request``."""
+    return _request("GET", url, None, headers)
+
+
+def _request(method: str, url: str, body: bytes | None, headers: dict[str, str]) -> Response:
+    """Send one request over a per-host connection reused for the life of the process.
 
     Raises one of TRANSPORT_ERRORS when the request cannot complete; the broken connection is
     dropped so the next call reconnects.
@@ -57,7 +69,7 @@ def post(url: str, body: bytes, headers: dict[str, str]) -> Response:
         **headers,
     }
     try:
-        conn.request("POST", target, body, request_headers)
+        conn.request(method, target, body, request_headers)
         response = conn.getresponse()
         data = response.read()
     except TRANSPORT_ERRORS:

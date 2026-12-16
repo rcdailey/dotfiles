@@ -8,7 +8,7 @@ import json
 import os
 import time
 import urllib.parse
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -182,6 +182,35 @@ def get_access_token(tokens: dict | None) -> str | None:
     if _expiring(tokens):
         return refresh_access_token(tokens.get("access_token"))
     return tokens.get("access_token")
+
+
+def send_authorized(send: Callable[[dict[str, str]], _http.Response]) -> _http.Response:
+    """Call ``send`` with Linear's Authorization header and return its response.
+
+    Credentials come from LINEAR_API_KEY, then a stored API key, then the stored OAuth token.
+    When Linear answers 401 to the OAuth token, this refreshes it and calls ``send`` once more.
+    A rejected API key is never retried with the OAuth token, which would silently switch
+    workspaces. Raises LinearError when no credentials exist or the refresh fails.
+    """
+    header = _authorization()
+    response = send({"Authorization": header})
+    oauth_token = header.removeprefix("Bearer ")
+    if response.status == HTTPStatus.UNAUTHORIZED and oauth_token != header:
+        response = send({"Authorization": f"Bearer {refresh_access_token(oauth_token)}"})
+    return response
+
+
+def _authorization() -> str:
+    api_key = os.environ.get("LINEAR_API_KEY")
+    if api_key:
+        return api_key
+    tokens = load_tokens()
+    if tokens and tokens.get("auth_type") == "api_key" and tokens.get("api_key"):
+        return tokens["api_key"]
+    token = get_access_token(tokens)
+    if not token:
+        raise LinearError("not authenticated; run 'linear auth login' or set LINEAR_API_KEY")
+    return f"Bearer {token}"
 
 
 def save_api_key(key: str) -> None:

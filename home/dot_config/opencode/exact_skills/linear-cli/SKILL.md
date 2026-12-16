@@ -5,7 +5,8 @@ description: >-
   project updates, documents, comments, relations, links, labels, teams, states, cycles.
   Triggers on Linear issue keys (`ENG-`, `OPS-`), "file a ticket",
   "create/update/search issues", "order/rank/sequence issues", "remind me about an issue",
-  "list milestones", "project update", "link a PR to the issue", or any task naming Linear. Do NOT use for GitHub Issues,
+  "list milestones", "project update", "link a PR to the issue", screenshots or images in an
+  issue, or any task naming Linear. Do NOT use for GitHub Issues,
   Jira, or other trackers.
 ---
 
@@ -131,6 +132,14 @@ Four distinct mechanisms; pick by intent:
 
 `issue view` lists each attached document's ID and title; issue lines in lists, `project view`, and
 `milestone view` show `docs: N` when an issue has any. Read one with `document view <ID>`.
+
+## Images and uploaded files
+
+Screenshots and files in Linear Markdown (descriptions, comments, documents, updates) and in
+`link list` attachments point to `https://uploads.linear.app/...`, which requires Linear
+credentials; webfetch cannot open them. When their content matters, pass every such URL to one
+`linear download` call, then read each printed local path with the read tool, which shows PNG, JPEG,
+GIF, WebP, and PDF content.
 
 ## Comments and updates
 
