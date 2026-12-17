@@ -14,6 +14,7 @@ MANAGED = {
     "diffs": {"view": "unified"},
     "session": {"grouping": "none", "sidebar": "hide", "thinking": "hide", "verbosity": "medium"},
     "tabs": {"enabled": False},
+    "experimental": {"compaction_fold": True},
     "keybinds": {
         "session.parent": "alt+up",
         "session.child.next": "alt+right",
