@@ -37,10 +37,25 @@ permissions:
     resource: "*gh-review delete*"
     effect: allow
   # Options before the subcommand (`-C`, `-c`, `--git-dir`) would bypass every subcommand rule
-  # below; run git from another directory with the shell tool's workdir instead. Wrappers such as
-  # `env git` still bypass them; an allowlist would close that.
+  # below, so only the `-C` reads used on other clones are allowed. Wrappers such as `env git`
+  # still bypass them; an allowlist would close that.
   - action: shell
     resource: "git -*"
+    effect: deny
+  - action: shell
+    resource: "git -C * fetch *"
+    effect: allow
+  - action: shell
+    resource: "git -C * grep *"
+    effect: allow
+  - action: shell
+    resource: "git -C * show *"
+    effect: allow
+  - action: shell
+    resource: "git -C * remote -v"
+    effect: allow
+  - action: shell
+    resource: "git -C * fetch *:*"
     effect: deny
   - action: shell
     resource: "git push*"
@@ -429,9 +444,10 @@ docs, is a `question` finding, not a choice you make.
   could change the verdict. Prefer the cheapest sufficient evidence, not exhaustive exploration.
 - Cross repository boundaries when required by the behavior, including consumers in other
   repositories. Read another repository's existing local clone at a remote-tracking ref (fetch it,
-  then `git grep` or `git show` on `{remote}/{branch}`, with the shell workdir set to the clone),
-  never its working tree, which may hold an unrelated branch or uncommitted work. Use permitted
-  remote tooling only when no local clone exists.
+  then `git -C {clone} grep` or `git -C {clone} show` on `{remote}/{branch}`), never its working
+  tree (file tools, or `git grep` without a ref), which may hold an unrelated branch or uncommitted
+  work.
+  Use permitted remote tooling only when no local clone exists.
 - Repository instructions discover tools; they do not grant access. Use only explicitly authorized
   accounts, environments, and operations within existing permissions. Credentials being available is
   not authorization. If authorization is unclear, report the gap rather than probing access.
