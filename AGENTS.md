@@ -116,10 +116,10 @@ Use `!` for changes that break an existing workflow or require manual migration 
 
 **Platform exclusion:** Prefer `.chezmoiignore` patterns over template conditionals.
 
-**File removal:** When removing files from directories not prefixed with `exact_`, add patterns to
-`.chezmoiremove` in the same source directory as the removed files. Paths are target names relative
-to that directory (e.g., `config.d/file.ssh` not `private_config.d/private_file.ssh`). This keeps
-removal rules discoverable and ensures chezmoi removes the target files on apply.
+**File removal:** When removing managed files outside `exact_` directories, list their target names
+(e.g., `config.d/file.ssh`, not `private_config.d/private_file.ssh`) in `.chezmoiremove` in the
+nearest remaining source directory above them; create that file if it does not exist. Delete an
+entry only after every machine has applied it, and delete a `.chezmoiremove` left with no entries.
 
 ## Shell Init Order (Critical)
 
