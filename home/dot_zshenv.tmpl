@@ -131,6 +131,8 @@ export HOMEBREW_NO_UPDATE_REPORT_CASKS=1
 # Casks with auto_updates true (Vivaldi, Docker Desktop) update themselves; --greedy still
 # upgrades them on demand
 export HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1
+# Must be an absolute path; Homebrew otherwise stops passing --disable and reads ~/.curlrc
+export HOMEBREW_CURLRC="$XDG_CONFIG_HOME/homebrew/curlrc"
 
 # Function autoloading (needed by both interactive and non-interactive shells)
 if [[ -d "$XDG_CONFIG_HOME/zsh/functions" ]]; then
