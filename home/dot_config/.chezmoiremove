@@ -1,9 +1,0 @@
-# BASH_ENV target replaced by the OpenCode mise-env plugin
-bash/env.bash
-
-# fish replaced by zsh
-fish
-starship.toml
-
-# PowerShell profile no longer managed
-powershell/Microsoft.PowerShell_profile.ps1
