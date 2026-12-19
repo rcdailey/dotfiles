@@ -8,8 +8,9 @@ import path from "node:path";
 
 const OPENCODE = path.join(import.meta.dir, "..", "home", "dot_config", "opencode");
 
-// Built-in agents this setup keeps enabled; custom agents come from agent files.
-const BUILT_IN_AGENTS = ["build", "explore", "title", "compaction"];
+// Built-in agents that need a mapping; custom agents come from agent files. The compaction agent
+// is enabled but left unmapped so it uses the session's model (see virtual-models.jsonc.tmpl).
+const BUILT_IN_AGENTS = ["build", "explore", "title"];
 
 const render = (file: string) => {
   const result = Bun.spawnSync(["chezmoi", "execute-template", "--file", path.join(OPENCODE, file)]);

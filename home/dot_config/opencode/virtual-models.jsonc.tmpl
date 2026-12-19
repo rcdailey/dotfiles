@@ -1,13 +1,19 @@
 // Agent models per provider, applied at startup by the virtual-models plugin. Keys are agent IDs;
 // values are "provider/model#variant". Every provider must map the same agents; pre-commit
-// enforces this for agent files and the enabled built-in agents.
+// enforces this for agent files and the enabled built-in agents. The compaction agent stays
+// unmapped so summaries use the session's model and reuse its prompt cache.
 {
   "provider": {{ .opencodeProvider | quote }},
+  // Prompt-cache lifetime for the build agent's model, per provider; other models keep the
+  // provider default (5 minutes on Anthropic). Main sessions often pause 5 to 60 minutes, and a
+  // 1-hour cache saves resending the conversation after those pauses; subagents rarely pause that
+  // long, so the higher 1-hour write price makes them cost more. Subagents mapped to the same model
+  // (acceptance, reviewer) share its lifetime, since OpenCode sets it per model, not per agent.
+  "buildCacheTtl": { "anthropic": "1h" },
   "providers": {
     "anthropic": {
       "build": "anthropic/claude-opus-5-5#high",
       "title": "anthropic/claude-haiku-5-5#low",
-      "compaction": "anthropic/claude-haiku-5-5#medium",
       "explore": "anthropic/claude-haiku-5-5#medium",
       "acceptance": "anthropic/claude-opus-5-5#high",
       "researcher": "anthropic/claude-sonnet-5-5#high",
@@ -17,7 +23,6 @@
     "openai": {
       "build": "openai/gpt-6-sol#medium",
       "title": "openai/gpt-6-luna",
-      "compaction": "openai/gpt-6-luna#low",
       "explore": "openai/gpt-6-luna#low",
       "acceptance": "openai/gpt-6-sol#high",
       "researcher": "openai/gpt-6-luna#low",
