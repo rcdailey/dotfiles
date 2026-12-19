@@ -14,14 +14,15 @@ MANAGED = {
     "diffs": {"view": "unified"},
     "session": {"grouping": "none", "sidebar": "hide", "thinking": "hide", "verbosity": "medium"},
     "tabs": {"enabled": False},
-    "experimental": {"compaction_fold": True},
+    "experimental": {"compaction_fold": True, "session-find": True},
     "keybinds": {
         "session.parent": "alt+up",
         "session.child.next": "alt+right",
         "session.child.previous": "alt+left",
         "session.child.first": "alt+down",
         "session.timeline": "alt+z",
-        "session.fork": "alt+f",
+        "session.fork": "alt+g",
+        "session.find": "alt+f",
         "session.tab.next": "ctrl+tab",
         "session.tab.previous": "ctrl+shift+tab",
         "input.visual.line.home": "home",
@@ -35,6 +36,8 @@ MANAGED = {
         "diff.open": "alt+d",
         # Default also includes alt+d, which diff.open now owns.
         "input.delete.word.forward": "alt+delete,ctrl+delete",
+        # Default also includes alt+f, which session.find now owns.
+        "input.word.forward": "alt+right,ctrl+right",
         "agent.cycle": "shift+tab",
         "variant.cycle": "tab",
         "variant.list": "ctrl+t",
