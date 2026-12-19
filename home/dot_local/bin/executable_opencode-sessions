@@ -635,6 +635,68 @@ def command_replies(connection: sqlite3.Connection, args: argparse.Namespace) ->
         print("No replies matched.")
 
 
+def command_usage(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
+    """Print one row per model request: each assistant step and each compaction summary.
+
+    A forked session copies its parent's messages with their original creation times; rows older
+    than the session itself are those copies and are skipped so each request counts once.
+    """
+    if args.session:
+        args.session_id = resolve_session(connection, args.session)["id"]
+    clauses, params = session_filters(args)
+    time_clauses, time_params = time_filters(args, "m.time_created")
+    clauses += time_clauses + [
+        "m.type IN ('assistant', 'compaction')",
+        "json_type(m.data, '$.tokens') IS NOT NULL",
+        "m.time_created >= s.time_created",
+    ]
+    rows = connection.execute(
+        f"""
+        SELECT m.session_id, m.seq, m.type, m.time_created, s.parent_id,
+               coalesce(json_extract(m.data, '$.agent'), s.agent) AS agent,
+               json_extract(m.data, '$.model') AS model,
+               json_extract(m.data, '$.tokens') AS tokens,
+               json_extract(m.data, '$.cost') AS cost,
+               json_extract(m.data, '$.reason') AS reason
+        FROM session_message m JOIN session_v2 s ON s.id = m.session_id
+        {where(clauses)}
+        ORDER BY m.time_created DESC LIMIT ?
+        """,
+        [*params, *time_params, sql_limit(args.limit)],
+    ).fetchall()
+    for row in rows:
+        tokens = json.loads(row["tokens"])
+        cache = tokens.get("cache") or {}
+        record = {
+            "session": row["session_id"],
+            "parent": row["parent_id"],
+            "agent": row["agent"],
+            "model": model_name(row["model"]),
+            "seq": row["seq"],
+            "time": format_time(row["time_created"]),
+            "timestamp": row["time_created"],
+            "kind": row["type"],
+            "reason": row["reason"],
+            "input": tokens.get("input", 0),
+            "output": tokens.get("output", 0),
+            "reasoning": tokens.get("reasoning", 0),
+            "cache_read": cache.get("read", 0),
+            "cache_write": cache.get("write", 0),
+            "cost": row["cost"],
+        }
+        if args.json:
+            print(json.dumps(record, ensure_ascii=False))
+            continue
+        kind = f"compaction ({row['reason']})" if row["type"] == "compaction" else "step"
+        print(
+            f"{row['session_id']} [{row['seq']}] {record['time']}  {kind}  {record['model']}  "
+            f"in {record['input']}  read {record['cache_read']}  "
+            f"write {record['cache_write']}  out {record['output']}"
+        )
+    if not rows:
+        print("No requests matched.")
+
+
 # The local reminder plugins (exact_plugins/lib/system-reminder.ts in the chezmoi source) journal
 # every reminder boundary in plugin storage: one kv row per session and model, keyed
 # reminders/v1/<session>/<url-encoded JSON [providerID, modelID]>. OpenCode prefixes plugin keys
@@ -1061,9 +1123,9 @@ def parse_args() -> argparse.Namespace:
             "Typical flow: 'list' or 'search' to identify a session, then 'show ID --grep TERM' "
             "or 'show ID --range A:B' to read it; 'tools ID' for its tool calls and 'info ID' "
             "for its permission state; 'approvals' audits saved 'Allow always' rules across "
-            "projects. For cross-session analysis, pipe 'tools --json' or 'replies --json' "
-            "into jq, and use 'reminders' for reminder delivery. Message numbers in [brackets] "
-            "are seq values."
+            "projects. For cross-session analysis, pipe 'tools --json', 'replies --json', or "
+            "'usage --json' (token usage per model request) into jq, and use 'reminders' for "
+            "reminder delivery. Message numbers in [brackets] are seq values."
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1175,6 +1237,22 @@ def parse_args() -> argparse.Namespace:
     replies.add_argument("--width", type=int, default=160, help="half the text line limit")
     add_json_option(replies)
     replies.set_defaults(handler=command_replies, session_id=None)
+
+    usage = commands.add_parser(
+        "usage",
+        help="list model requests with token usage, newest first",
+        description=(
+            "One row per model request: each assistant step and each compaction summary, "
+            "with its model and token counts. 'in' is uncached input; a request's prompt size "
+            "is in + read + write. History a fork copied from its parent is not repeated."
+        ),
+    )
+    usage.add_argument("session", nargs="?", help="only this session (ID or slug)")
+    add_session_filters(usage)
+    usage.add_argument("--roots", action="store_true", help="exclude child sessions")
+    add_limit(usage, 40, "requests")
+    add_json_option(usage)
+    usage.set_defaults(handler=command_usage, session_id=None)
 
     reminders = commands.add_parser(
         "reminders",
