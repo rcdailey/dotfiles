@@ -7,7 +7,8 @@
     "paths": {
       "@opencode/plugin": ["./tests/opencode/node_modules/@opencode/plugin/dist/promise/index.d.ts"],
       "@opencode/plugin/tui": ["./tests/opencode/node_modules/@opencode/plugin/dist/tui/index.d.ts"],
-      "@opentui/core": ["./tests/opencode/node_modules/@opentui/core/index.d.ts"]
+      "@opentui/core": ["./tests/opencode/node_modules/@opentui/core/index.d.ts"],
+      "solid-js": ["./tests/opencode/node_modules/solid-js/types/index.d.ts"]
     },
     "skipLibCheck": true,
     "strict": true,
