@@ -10,6 +10,8 @@ read-only mode. Every session, including those created before V2, is migrated in
 so the V1 tables (session, message, part) are never needed. Assistant messages keep their text,
 reasoning, and tool blocks either inline in session_message.data.content (older rows) or as
 session_part rows (OpenCode 2.4 onward, with an empty inline content); every reader merges both.
+Code Mode's execute tool records the tool calls its script made in its own
+state.metadata.toolCalls, not as separate blocks; 'tools' and 'show --tools' expand them.
 The 'reminders' command also reads plugin storage in the kv table (see REMINDER_KEY).
 The schema is internal to OpenCode; if a release changes it, update the queries here.
 """
@@ -21,27 +23,62 @@ import re
 import sqlite3
 import sys
 import urllib.parse
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cache
 from pathlib import Path
+from typing import NamedTuple
 
 HOME = str(Path.home())
-SCOPES = ("user", "text", "reasoning", "tool", "summary", "result")
+SCOPES = ("user", "text", "reasoning", "tool", "summary", "result", "notice")
 DEFAULT_SCOPES = ("user", "text")
+SHOW_SCOPES = ("user", "text", "summary", "result", "notice")
+# Message types that only ever produce notices: user-run shell commands, switches, turn ends.
+EVENT_TYPES = ("shell", "agent-switched", "model-switched", "location-switched", "idle")
 SCOPE_TYPES = {
-    "user": "user",
-    "text": "assistant",
-    "reasoning": "assistant",
-    "tool": "assistant",
-    "summary": "compaction",
-    "result": "synthetic",
+    "user": ("user",),
+    "text": ("assistant",),
+    "reasoning": ("assistant",),
+    "tool": ("assistant",),
+    "summary": ("compaction",),
+    "result": ("synthetic",),
+    "notice": ("synthetic", "assistant", "compaction", *EVENT_TYPES),
 }
+# Messages whose notice text is built from a label (see message_blocks and event_notice).
+NOTICE_SOURCES = (
+    "(m.type IN ('shell', 'agent-switched', 'model-switched', 'location-switched') "
+    "OR (m.type = 'idle' AND json_extract(m.data, '$.outcome') != 'succeeded') "
+    "OR (m.type IN ('assistant', 'compaction') AND json_type(m.data, '$.error') IS NOT NULL))"
+)
 RELATIVE_TIME = re.compile(r"^(\d+)([mhdw])$")
 TIME_UNITS = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
+# Constructs that only make sense as regex; brackets alone appear in literal text like "[completed]".
+REGEX_SYNTAX = re.compile(r"\.[*+]|\\[bdswBDSW]|\(\?|^\^|\$$|\[\^|\[[a-z]-[a-z]\]")
+# Words tool summaries add that stored JSON does not contain (see tool_summary).
+SUMMARY_WORDS = {"via"}
+DASH_HINT = (
+    "hint: a value that starts with '-' needs '=' (--match=--flag, --grep=--flag), and search "
+    "terms need '--' before them (search -- --flag). Matching is always case-insensitive."
+)
 
 
 class UsageError(Exception):
     pass
+
+
+class Parser(argparse.ArgumentParser):
+    """ArgumentParser whose errors explain the mistakes agents most often make."""
+
+    def error(self, message: str):
+        hint = ""
+        if re.search(r"expected (one|at least one) argument|required: terms", message):
+            hint = DASH_HINT
+        elif "unrecognized arguments" in message:
+            hint = f"hint: run '{self.prog} COMMAND --help' for each command's options."
+            if re.search(r"unrecognized arguments:.* -", message):
+                hint = f"{DASH_HINT}\n{hint}"
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: error: {message}\n{hint}\n".rstrip("\n") + "\n")
 
 
 def database_path() -> Path:
@@ -109,20 +146,58 @@ def like_pattern(term: str) -> str:
     return f"%{like_escape(term)}%"
 
 
-def compile_terms(terms: list[str], substring: bool) -> list[re.Pattern[str]]:
-    """Compile case-insensitive term matchers.
+def term_alternatives(term: str) -> list[str]:
+    """Split a term on unescaped '|' into alternatives; '\\|' stands for a literal bar."""
+    alternatives = [part.replace("\\|", "|") for part in re.split(r"(?<!\\)\|", term) if part]
+    return alternatives or [term]
 
-    By default a term that starts with a letter or digit matches only where a word starts, so
-    "LTI" finds "LTIs" and "canvasLTI" but not "multi-line". A word starts after an underscore,
-    punctuation, or whitespace, or at a lowercase-to-uppercase change. With substring set, every
-    term matches anywhere.
+
+def term_prefilter(expression: str, term: str) -> tuple[str, list[str]]:
+    """SQL condition true for every stored row whose readable text can contain the term.
+
+    Readable text differs from stored JSON: string values are unescaped, tool summaries collapse
+    whitespace and add '[status]' and 'via <tool>', and notices add labels. Words survive all of
+    that intact, so a row passes when it holds every word of some alternative; callers re-check
+    the readable text. An alternative without words disables the prefilter.
+    """
+    conditions, params = [], []
+    for alternative in term_alternatives(term):
+        words = [
+            word
+            for word in dict.fromkeys(re.findall(r"\w+", alternative))
+            if word.lower() not in SUMMARY_WORDS
+        ]
+        if not words:
+            return "1", []
+        conditions.append(" AND ".join(f"{expression} LIKE ? ESCAPE '\\'" for _ in words))
+        params += [like_pattern(word) for word in words]
+    return "(" + " OR ".join(f"({condition})" for condition in conditions) + ")", params
+
+
+def compile_terms(terms: list[str], substring: bool) -> list[re.Pattern[str]]:
+    """Compile case-insensitive term matchers, one per term; '|' separates alternatives.
+
+    By default an alternative that starts with a letter or digit matches only where a word starts,
+    so "LTI" finds "LTIs" and "canvasLTI" but not "multi-line". A word starts after an
+    underscore, punctuation, or whitespace, or at a lowercase-to-uppercase change. With substring
+    set, every alternative matches anywhere.
     """
     word_start = r"(?:(?<![^\W_])|(?-i:(?<=[a-z])(?=[A-Z])))"
     patterns = []
     for term in terms:
-        anchor = "" if substring or not term[:1].isalnum() else word_start
-        patterns.append(re.compile(anchor + re.escape(term), re.IGNORECASE))
+        alternatives = [
+            ("" if substring or not alternative[:1].isalnum() else word_start)
+            + re.escape(alternative)
+            for alternative in term_alternatives(term)
+        ]
+        patterns.append(re.compile("|".join(alternatives), re.IGNORECASE))
     return patterns
+
+
+def no_match_hint(terms: list[str]) -> str:
+    if any(REGEX_SYNTAX.search(term) for term in terms):
+        return " Terms are literal text, not regex; only '|' (alternatives) is special."
+    return ""
 
 
 def session_filters(args: argparse.Namespace, alias: str = "s") -> tuple[list[str], list]:
@@ -138,12 +213,13 @@ def session_filters(args: argparse.Namespace, alias: str = "s") -> tuple[list[st
     if args.agent:
         clauses.append(f"{alias}.agent = ?")
         params.append(args.agent)
-    if args.roots:
+    session_id = args.session_id
+    # Naming a parent or a session asks for children, so the roots-only default must not hide them.
+    if args.roots and not args.parent and not session_id:
         clauses.append(f"{alias}.parent_id IS NULL")
     if args.parent:
         clauses.append(f"{alias}.parent_id = ?")
         params.append(args.parent)
-    session_id = getattr(args, "session_id", None)
     if session_id:
         clauses.append(f"{alias}.id = ?")
         params.append(session_id)
@@ -195,13 +271,16 @@ def add_limit(parser: argparse.ArgumentParser, default: int, noun: str) -> None:
     )
 
 
-def model_name(value: str | None) -> str:
+def model_name(value: str | dict | None) -> str:
     if not value:
         return "-"
-    try:
-        model = json.loads(value)
-    except json.JSONDecodeError:
-        return value
+    if isinstance(value, dict):
+        model = value
+    else:
+        try:
+            model = json.loads(value)
+        except json.JSONDecodeError:
+            return value
     variant = f"#{model['variant']}" if model.get("variant") else ""
     return f"{model.get('providerID', '?')}/{model.get('id', '?')}{variant}"
 
@@ -214,53 +293,128 @@ def session_line(row: sqlite3.Row) -> str:
     )
 
 
-def tool_summary(block: dict) -> str:
-    state = block.get("state") or {}
-    tool_input = state.get("input") or {}
-    if block.get("name") == "shell" and isinstance(tool_input.get("command"), str):
+def compact_json(value) -> str:
+    """JSON as OpenCode stores it (no spaces), so text copied from output works with --match."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def tool_summary(name: str | None, status: str | None, tool_input, via: str | None = None) -> str:
+    tool_input = tool_input or {}
+    if name == "shell" and isinstance(tool_input.get("command"), str):
         detail = tool_input["command"]
     else:
-        detail = json.dumps(tool_input, ensure_ascii=False)
-    return f"{block.get('name', '?')} [{state.get('status', '?')}] {one_line(detail)}"
+        detail = compact_json(tool_input)
+    route = f" via {via}" if via else ""
+    return f"{name or '?'} [{status or '?'}]{route} {one_line(detail)}"
+
+
+def error_text(error) -> str:
+    if isinstance(error, dict):
+        kind = f"{error['type']}: " if error.get("type") else ""
+        return kind + str(error.get("message", compact_json(error)))
+    return str(error)
 
 
 def tool_output(block: dict) -> str:
     state = block.get("state") or {}
     error = state.get("error")
     if error:
-        return f"ERROR: {error.get('message', error) if isinstance(error, dict) else error}"
+        return f"ERROR: {error_text(error)}"
     content = state.get("content") or []
     return "\n".join(item.get("text", "") for item in content if item.get("type") == "text")
 
 
-def message_blocks(kind: str, data: dict, scopes: tuple[str, ...]) -> list[tuple[str, str]]:
-    """Return (scope, text) pairs for the parts of one stored message within the given scopes.
+def nested_calls(block: dict) -> list[dict]:
+    """Calls a tool made through other tools, such as a Code Mode script's tools.* calls."""
+    metadata = (block.get("state") or {}).get("metadata") or {}
+    calls = metadata.get("toolCalls")
+    return [call for call in calls if isinstance(call, dict)] if isinstance(calls, list) else []
 
-    Tool blocks yield their one-line call summary followed by their output or error, so a search
-    in the tool scope matches commands, paths, and results alike.
+
+@dataclass(frozen=True)
+class Block:
+    """One readable piece of a stored message.
+
+    For tool blocks, text holds one summary line for the call and one per nested call, and
+    output holds the call's output or error.
     """
+
+    scope: str
+    text: str
+    output: str = ""
+
+    @property
+    def searchable(self) -> str:
+        return f"{self.text}\n{self.output}" if self.output else self.text
+
+
+def tool_block(block: dict) -> Block:
+    state = block.get("state") or {}
+    name = block.get("name")
+    lines = [tool_summary(name, state.get("status"), state.get("input"))]
+    lines += [
+        tool_summary(call.get("tool"), call.get("status"), call.get("input"), via=name)
+        for call in nested_calls(block)
+    ]
+    return Block("tool", "\n".join(lines), tool_output(block))
+
+
+def event_notice(kind: str, data: dict) -> str | None:
+    """One-line description of a message that records an event rather than conversation."""
+    if kind == "shell":
+        output = (data.get("output") or {}).get("output") or ""
+        return f"user shell: $ {data.get('command', '')} (exit {data.get('exit', '?')})\n{output}"
+    if kind == "agent-switched":
+        return f"agent switched to {data.get('agent', '?')} (from {data.get('previous', '?')})"
+    if kind == "model-switched":
+        return f"model switched to {model_name(data.get('model'))}"
+    if kind == "location-switched":
+        directory = (data.get("location") or {}).get("directory") or "?"
+        return f"location switched to {short_path(directory)}"
+    if kind == "idle" and data.get("outcome") != "succeeded":
+        error = f": {error_text(data['error'])}" if data.get("error") else ""
+        return f"turn {data.get('outcome', '?')}{error}"
+    return None
+
+
+def message_blocks(kind: str, data: dict, scopes: tuple[str, ...]) -> list[Block]:
+    """Return the readable blocks of one stored message that fall within the given scopes.
+
+    Tool blocks carry their call summaries and output, so a search in the tool scope matches
+    commands, paths, and results alike. The notice scope covers what the transcript would
+    otherwise hide: failed steps and compactions, user-run shell commands, agent, model, and
+    location switches, interrupted or failed turns, and source-less synthetic messages
+    (instruction files loaded on demand, restart and backgrounding notices).
+    """
+    blocks: list[Block] = []
     if kind == "user":
-        return [("user", data.get("text") or "")] if "user" in scopes else []
-    if kind == "compaction":
-        return [("summary", data.get("summary") or "")] if "summary" in scopes else []
-    if kind == "synthetic":
-        # Background results (subagent reports, shell completions) name their source; synthetic
-        # messages without one are injected reminders.
-        if "result" in scopes and (data.get("metadata") or {}).get("source"):
-            return [("result", data.get("text") or "")]
-        return []
-    if kind != "assistant":
-        return []
-    blocks = []
-    for block in data.get("content") or []:
-        scope = block.get("type")
-        if scope not in scopes:
-            continue
-        if scope == "tool":
-            blocks.append((scope, f"{tool_summary(block)}\n{tool_output(block)}"))
+        names = [item.get("name") or item.get("mime") or "file" for item in data.get("files") or []]
+        attached = f"\n[attached: {', '.join(names)}]" if names else ""
+        blocks.append(Block("user", (data.get("text") or "") + attached))
+    elif kind == "compaction":
+        if data.get("status") == "failed":
+            blocks.append(Block("notice", f"compaction failed: {error_text(data.get('error'))}"))
         else:
-            blocks.append((scope, block.get("text") or ""))
-    return blocks
+            blocks.append(Block("summary", data.get("summary") or ""))
+    elif kind == "synthetic":
+        # Background results (subagent reports, shell completions, automation wakes) name their
+        # source; the rest are notices, labeled by their description when they have one.
+        if (data.get("metadata") or {}).get("source"):
+            blocks.append(Block("result", data.get("text") or ""))
+        else:
+            blocks.append(Block("notice", data.get("description") or data.get("text") or ""))
+    elif kind == "assistant":
+        for block in data.get("content") or []:
+            scope = block.get("type")
+            if scope == "tool":
+                blocks.append(tool_block(block))
+            elif scope in ("text", "reasoning"):
+                blocks.append(Block(scope, block.get("text") or ""))
+        if data.get("error"):
+            blocks.append(Block("notice", f"step failed: {error_text(data['error'])}"))
+    elif notice := event_notice(kind, data):
+        blocks.append(Block("notice", notice))
+    return [block for block in blocks if block.scope in scopes]
 
 
 def snippet(text: str, patterns: list[re.Pattern[str]], width: int) -> str:
@@ -350,17 +504,24 @@ def command_list(connection: sqlite3.Connection, args: argparse.Namespace) -> No
 
 
 def command_search(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
-    joiner = " OR " if args.any else " AND "
-    term_sql = joiner.join(
-        "(m.data LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM session_part p "
-        "WHERE p.message_id = m.id AND p.data LIKE ? ESCAPE '\\'))"
-        for _ in args.terms
-    )
-    types = sorted({SCOPE_TYPES[scope] for scope in args.scopes})
+    term_sqls, term_params = [], []
+    for term in args.terms:
+        inline, inline_params = term_prefilter("m.data", term)
+        part, part_params = term_prefilter("p.data", term)
+        term_sqls.append(
+            f"({inline} OR EXISTS (SELECT 1 FROM session_part p "
+            f"WHERE p.message_id = m.id AND {part}))"
+        )
+        term_params += inline_params + part_params
+    term_sql = (" OR " if args.any else " AND ").join(term_sqls)
+    if "notice" in args.scopes:
+        # Notice labels ("turn ended", "step failed") are not stored text, so the raw prefilter
+        # cannot see them; let every message that yields a notice through to the text check.
+        term_sql = f"({term_sql}) OR {NOTICE_SOURCES}"
+    types = sorted({kind for scope in args.scopes for kind in SCOPE_TYPES[scope]})
     clauses, params = session_filters(args)
     time_clauses, time_params = time_filters(args, "m.time_created")
     clauses += time_clauses + [f"m.type IN ({','.join('?' * len(types))})", f"({term_sql})"]
-    term_params = [pattern for term in args.terms for pattern in [like_pattern(term)] * 2]
     rows = connection.execute(
         f"""
         SELECT m.id, m.session_id, m.seq, m.type, m.time_created, m.data
@@ -378,7 +539,7 @@ def command_search(connection: sqlite3.Connection, args: argparse.Namespace) -> 
     test = any if args.any else all
     for row, data in zip(rows, message_data(connection, rows)):
         blocks = message_blocks(row["type"], data, args.scopes)
-        combined = "\n".join(text for _, text in blocks)
+        combined = "\n".join(block.searchable for block in blocks)
         if not test(pattern.search(combined) for pattern in patterns):
             continue
         session_id = row["session_id"]
@@ -389,13 +550,17 @@ def command_search(connection: sqlite3.Connection, args: argparse.Namespace) -> 
         session_hits = hits.setdefault(session_id, [])
         if len(session_hits) >= args.per_session:
             continue
-        scope, text = next(
-            (block for block in blocks if any(pattern.search(block[1]) for pattern in patterns)),
+        block = next(
+            (
+                block
+                for block in blocks
+                if any(pattern.search(block.searchable) for pattern in patterns)
+            ),
             blocks[0],
         )
         session_hits.append(
-            f"  [{row['seq']}] {format_time(row['time_created'])} {scope}: "
-            f"{snippet(text, patterns, args.width)}"
+            f"  [{row['seq']}] {format_time(row['time_created'])} {block.scope}: "
+            f"{snippet(block.searchable, patterns, args.width)}"
         )
 
     sessions = load_sessions(connection, list(hits))
@@ -410,11 +575,14 @@ def command_search(connection: sqlite3.Connection, args: argparse.Namespace) -> 
             f"{len(hits) + len(unlisted)} matched. Raise -n or narrow the search]"
         )
     if not hits:
-        print("No messages matched.")
+        widen = "" if set(args.scopes) == set(SCOPES) else "; widen with --in all"
+        print(f"No messages matched in {','.join(args.scopes)}{widen}.{no_match_hint(args.terms)}")
 
 
-def command_show(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
-    session = resolve_session(connection, args.session)
+CHILD_PREVIEW = 5
+
+
+def show_header(connection: sqlite3.Connection, session: sqlite3.Row) -> None:
     print(f"# {session['title'] or 'Untitled'}")
     print(
         f"id: {session['id']}  dir: {short_path(session['directory'])}  "
@@ -434,10 +602,31 @@ def command_show(connection: sqlite3.Connection, args: argparse.Namespace) -> No
     children = connection.execute(
         "SELECT * FROM session_v2 WHERE parent_id = ? ORDER BY time_created", [session["id"]]
     ).fetchall()
+    if len(children) > CHILD_PREVIEW:
+        print(
+            f"children: {len(children)}; list them with "
+            f"'opencode-sessions list --parent {session['id']}'"
+        )
+        return
     for child in children:
         print(f"child: {session_line(child)}")
 
-    scopes = ("user", "text", "summary", "result")
+
+def message_role(kind: str, data: dict) -> str:
+    if kind == "compaction":
+        return "summary"
+    if kind == "synthetic":
+        source = (data.get("metadata") or {}).get("source")
+        return f"result ({source})" if source else "notice"
+    return kind
+
+
+def command_show(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
+    session = resolve_session(connection, args.session)
+    if not args.json:
+        show_header(connection, session)
+
+    scopes = args.scopes or SHOW_SCOPES
     if args.reasoning:
         scopes += ("reasoning",)
     if args.tools or args.tool_output:
@@ -460,82 +649,188 @@ def command_show(connection: sqlite3.Connection, args: argparse.Namespace) -> No
         params + time_params,
     ).fetchall()
 
-    messages = []
+    messages: list[tuple[str, dict]] = []
     patterns = compile_terms(args.grep or [], args.substring)
-    limit = None if args.full else args.max_chars
+    limit = None if args.full or not args.max_chars else args.max_chars
+    summary_limit = None if args.full else 300
     for row, data in zip(rows, message_data(connection, rows)):
         blocks = message_blocks(row["type"], data, scopes)
-        combined = "\n".join(text for _, text in blocks)
+        combined = "\n".join(block.searchable for block in blocks)
         if not all(pattern.search(combined) for pattern in patterns):
             continue
-        lines = []
-        for scope, text in blocks:
-            if scope == "tool":
-                summary, _, output = text.partition("\n")
-                lines.append(f"> {clip(summary, None if args.full else 300)}")
-                if args.tool_output and output.strip():
-                    lines.append(clip(output.rstrip(), limit))
-            elif text.strip():
-                label = "(reasoning) " if scope == "reasoning" else ""
-                lines.append(label + clip(text.strip(), limit))
-        if lines:
-            role = {"compaction": "summary", "synthetic": "result"}.get(row["type"], row["type"])
-            if row["type"] == "synthetic":
-                role += f" ({data['metadata']['source']})"
-            header = f"\n--- [{row['seq']}] {role} {format_time(row['time_created'])}"
-            messages.append("\n".join([header, *lines]))
+        lines, records = [], []
+        for block in blocks:
+            if block.scope == "tool":
+                calls = [clip(line, summary_limit) for line in block.text.splitlines()]
+                lines += [f"> {call}" for call in calls]
+                record = {"scope": "tool", "calls": calls}
+                if args.tool_output and block.output.strip():
+                    record["output"] = clip(block.output.rstrip(), limit)
+                    lines.append(record["output"])
+                records.append(record)
+            elif block.text.strip():
+                text = clip(block.text.strip(), limit)
+                lines.append(("(reasoning) " if block.scope == "reasoning" else "") + text)
+                records.append({"scope": block.scope, "text": text})
+        if not records:
+            continue
+        role = message_role(row["type"], data)
+        time = format_time(row["time_created"])
+        record = {"seq": row["seq"], "time": time, "role": role, "blocks": records}
+        messages.append(("\n".join([f"\n--- [{row['seq']}] {role} {time}", *lines]), record))
     # A range or --since reads forward from its start; otherwise the latest messages matter most.
     forward = bool(args.range or args.since)
     omitted = max(0, len(messages) - args.limit) if args.limit else 0
     if omitted:
         messages = messages[: args.limit] if forward else messages[-args.limit :]
+    note = ""
+    if omitted:
         side = "later" if forward else "earlier"
-        messages.append(
-            f"\n[{omitted} {side} messages omitted; narrow with --range, --since, --until, "
+        note = (
+            f"[{omitted} {side} messages omitted; narrow with --range, --since, --until, "
             "--grep, or -n]"
         )
-    print("\n".join(messages) if messages else "\nNo messages matched.")
+    elif not messages:
+        widen = "" if set(scopes) >= set(SCOPES) else f" in {','.join(scopes)}; widen with --in all"
+        note = f"No messages matched{widen}.{no_match_hint(args.grep or [])}"
+    if args.json:
+        for _, record in messages:
+            print(json.dumps(record, ensure_ascii=False))
+        if note:
+            print(note, file=sys.stderr)
+        return
+    print("\n".join(text for text, _ in messages))
+    if note:
+        print(f"\n{note}")
+
+
+class ToolSource(NamedTuple):
+    """Where tool calls are stored, as SQL fragments over session_message m.
+
+    Blocks live inline in older messages and in session_part in newer ones (see module doc);
+    calls nested in a block's metadata.toolCalls (Code Mode) are expanded from either.
+    """
+
+    call: str
+    name: str
+    status: str
+    ordinal: str
+    nested_index: str
+    via: str
+    joins: str
+    # Cheap text test that skips JSON parsing of rows that cannot hold nested calls.
+    guard: str | None
+    # Stored JSON that holds every word of the call's summary: the block itself, or for a
+    # nested call the calling block, which also names the 'via' tool.
+    haystack: str
+
+
+INLINE_BLOCKS = ", json_each(m.data, '$.content') c"
+PART_BLOCKS = " JOIN session_part p ON p.message_id = m.id"
+NESTED = ", json_each({block}, '$.state.metadata.toolCalls') n"
+TOP_LEVEL = {"name": "$.name", "status": "$.state.status", "nested_index": "-1", "via": "NULL"}
+NESTED_LEVEL = {"call": "n.value", "name": "$.tool", "status": "$.status", "nested_index": "n.key"}
+TOOL_SOURCES = (
+    ToolSource(
+        call="c.value",
+        ordinal="CAST(c.key AS INTEGER)",
+        joins=INLINE_BLOCKS,
+        guard=None,
+        haystack="c.value",
+        **TOP_LEVEL,
+    ),
+    ToolSource(
+        call="p.data",
+        ordinal="p.ordinal",
+        joins=PART_BLOCKS,
+        guard=None,
+        haystack="p.data",
+        **TOP_LEVEL,
+    ),
+    ToolSource(
+        ordinal="CAST(c.key AS INTEGER)",
+        via="json_extract(c.value, '$.name')",
+        joins=INLINE_BLOCKS + NESTED.format(block="c.value"),
+        guard="m.data LIKE '%\"toolCalls\":[{%'",
+        haystack="c.value",
+        **NESTED_LEVEL,
+    ),
+    ToolSource(
+        ordinal="p.ordinal",
+        via="json_extract(p.data, '$.name')",
+        joins=PART_BLOCKS + NESTED.format(block="p.data"),
+        guard="p.data LIKE '%\"toolCalls\":[{%'",
+        haystack="p.data",
+        **NESTED_LEVEL,
+    ),
+)
+
+
+def tool_call_rows(connection: sqlite3.Connection, args: argparse.Namespace) -> list[sqlite3.Row]:
+    """Tool calls matching the filters, newest first; nested calls follow the call that made them.
+
+    --match is only prefiltered here (stored JSON differs from the text users see), so the SQL
+    limit applies only without it; the caller re-checks and limits.
+    """
+    base, base_params = session_filters(args)
+    time_clauses, time_params = time_filters(args, "m.time_created")
+    base += [*time_clauses, "m.type = 'assistant'"]
+    base_params += time_params
+    selects, params = [], []
+    for source in TOOL_SOURCES:
+        clauses, source_params = list(base), list(base_params)
+        if source.guard:
+            clauses.append(source.guard)
+        else:
+            clauses.append(f"json_extract({source.call}, '$.type') = 'tool'")
+        if args.name:
+            clauses.append(f"json_extract({source.call}, '{source.name}') LIKE ? ESCAPE '\\'")
+            source_params.append(like_pattern(args.name))
+        if args.status:
+            clauses.append(f"json_extract({source.call}, '{source.status}') = ?")
+            source_params.append(args.status)
+        for term in args.match or []:
+            condition, patterns = term_prefilter(source.haystack, term)
+            clauses.append(condition)
+            source_params += patterns
+        selects.append(
+            f"""
+            SELECT m.session_id AS session_id, m.seq AS seq, m.time_created AS time_created,
+                   {source.ordinal} AS ordinal, {source.nested_index} AS nested_index,
+                   {source.call} AS call, {source.via} AS via,
+                   json_extract(m.data, '$.model') AS model, s.agent AS agent,
+                   s.parent_id AS parent_id
+            FROM session_message m JOIN session_v2 s ON s.id = m.session_id{source.joins}
+            {where(clauses)}
+            """
+        )
+        params += source_params
+    limit = -1 if args.match else sql_limit(args.limit)
+    return connection.execute(
+        f"{' UNION ALL '.join(selects)} "
+        "ORDER BY time_created DESC, ordinal DESC, nested_index ASC LIMIT ?",
+        [*params, limit],
+    ).fetchall()
 
 
 def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
-    if args.session:
-        args.session_id = resolve_session(connection, args.session)["id"]
-    clauses, params = session_filters(args)
-    time_clauses, time_params = time_filters(args, "m.time_created")
-    clauses += time_clauses + ["m.type = 'assistant'", "json_extract({block}, '$.type') = 'tool'"]
-    params += time_params
-    if args.name:
-        clauses.append("json_extract({block}, '$.name') LIKE ? ESCAPE '\\'")
-        params.append(like_pattern(args.name))
-    if args.status:
-        clauses.append("json_extract({block}, '$.state.status') = ?")
-        params.append(args.status)
-    for term in args.match or []:
-        clauses.append("{block} LIKE ? ESCAPE '\\'")
-        params.append(like_pattern(term))
-    # Blocks live inline in older messages and in session_part in newer ones (see module doc).
-    sources = (
-        ("c.value", "CAST(c.key AS INTEGER)", ", json_each(m.data, '$.content') c"),
-        ("p.data", "p.ordinal", " JOIN session_part p ON p.message_id = m.id"),
-    )
-    selects = [
-        f"""
-        SELECT m.session_id AS session_id, m.seq AS seq, m.time_created AS time_created,
-               {ordinal} AS ordinal, {block} AS block, json_extract(m.data, '$.model') AS model,
-               s.agent AS agent, s.parent_id AS parent_id
-        FROM session_message m JOIN session_v2 s ON s.id = m.session_id{source}
-        {where([clause.format(block=block) for clause in clauses])}
-        """
-        for block, ordinal, source in sources
-    ]
-    rows = connection.execute(
-        f"{' UNION ALL '.join(selects)} ORDER BY time_created DESC, ordinal DESC LIMIT ?",
-        [*params, *params, sql_limit(args.limit)],
-    ).fetchall()
-    for row in rows:
-        block = json.loads(row["block"])
+    patterns = compile_terms(args.match or [], substring=True)
+    shown = 0
+    for row in tool_call_rows(connection, args):
+        if args.limit and shown >= args.limit:
+            break
+        call = json.loads(row["call"])
+        via = row["via"]
+        # A nested call has no output of its own; its result is part of the calling tool's output.
+        name = call.get("tool") if via else call.get("name")
+        state = call if via else (call.get("state") or {})
+        output = "" if via else tool_output(call)
+        summary = tool_summary(name, state.get("status"), state.get("input"), via)
+        if not all(pattern.search(f"{summary}\n{output}") for pattern in patterns):
+            continue
+        shown += 1
+        show_output = args.output or output.startswith("ERROR:")
         if args.json:
-            state = block.get("state") or {}
             record = {
                 "session": row["session_id"],
                 "parent": row["parent_id"],
@@ -543,28 +838,28 @@ def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> N
                 "model": model_name(row["model"]),
                 "seq": row["seq"],
                 "time": format_time(row["time_created"]),
-                "name": block.get("name"),
+                "name": name,
+                "via": via,
                 "status": state.get("status"),
                 "input": state.get("input"),
             }
-            output = tool_output(block)
-            if args.output or output.startswith("ERROR:"):
+            if show_output and not via:
                 record["output"] = output
             print(json.dumps(record, ensure_ascii=False))
             continue
         print(
             f"{row['session_id']} [{row['seq']}] {format_time(row['time_created'])}  "
-            f"{clip(tool_summary(block), None if args.full else 300)}"
+            f"{clip(summary, None if args.full else 300)}"
         )
-        output = tool_output(block).strip()
-        if not output or not (args.output or output.startswith("ERROR:")):
+        output = output.strip()
+        if not output or not show_output:
             continue
         if args.full:
             print(output)
         else:
             print(f"  {clip(one_line(output), args.width * 2)}")
-    if not rows:
-        print("No tool calls matched.")
+    if not shown:
+        print(f"No tool calls matched.{no_match_hint(args.match or [])}")
 
 
 def command_replies(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
@@ -573,8 +868,6 @@ def command_replies(connection: sqlite3.Connection, args: argparse.Namespace) ->
     A turn runs from one user message to the next. Turns without assistant text (interrupted or
     tool-only) yield nothing. Word counts split on whitespace and include code blocks.
     """
-    if args.session:
-        args.session_id = resolve_session(connection, args.session)["id"]
     clauses, params = session_filters(args)
     time_clauses, time_params = time_filters(args, "m.time_created")
     rows = connection.execute(
@@ -641,8 +934,6 @@ def command_usage(connection: sqlite3.Connection, args: argparse.Namespace) -> N
     A forked session copies its parent's messages with their original creation times; rows older
     than the session itself are those copies and are skipped so each request counts once.
     """
-    if args.session:
-        args.session_id = resolve_session(connection, args.session)["id"]
     clauses, params = session_filters(args)
     time_clauses, time_params = time_filters(args, "m.time_created")
     clauses += time_clauses + [
@@ -725,8 +1016,6 @@ def reminder_journals(connection: sqlite3.Connection) -> dict[str, list[str]]:
 
 
 def command_reminders(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
-    if args.session:
-        args.session_id = resolve_session(connection, args.session)["id"]
     clauses, params = session_filters(args)
     time_clauses, time_params = time_filters(args, "s.time_updated")
     # Sessions nobody prompted have no boundary to remind at.
@@ -785,6 +1074,7 @@ def command_info(connection: sqlite3.Connection, args: argparse.Namespace) -> No
     for column in (
         "created",
         "updated",
+        "busy",
         "idle",
         "viewed",
         "compacting",
@@ -810,7 +1100,7 @@ def command_info(connection: sqlite3.Connection, args: argparse.Namespace) -> No
     project = connection.execute(
         "SELECT * FROM project WHERE id = ?", [session["project_id"]]
     ).fetchone()
-    rules = config_rules(project["worktree"]) if project else BASE_RULES
+    rules = config_rules(project) if project else BASE_RULES
     print(f"\nsaved approvals for project ({len(approvals)}):")
     for row in approvals:
         effect = approval_effect(row["action"], row["resource"], rules)
@@ -823,8 +1113,8 @@ def command_info(connection: sqlite3.Connection, args: argparse.Namespace) -> No
 # Saved approvals ("Allow always" replies) live in the permission table, one row per project.
 # OpenCode evaluates them as allow rules after every configured rule, but a configured deny wins
 # first (packages/core/src/permission.ts). An approval therefore matters only where configured
-# rules resolve to ask. Configured rules are OpenCode's base policy, then the global config, then
-# project configs discovered from the worktree upward (packages/core/src/config/discovery.ts).
+# rules resolve to ask. Configured rules are OpenCode's base policy, then the config documents in
+# config_documents.
 BASE_RULES = (
     {"action": "*", "resource": "*", "effect": "allow", "source": "default"},
     {"action": "read", "resource": "*.env", "effect": "ask", "source": "default"},
@@ -868,24 +1158,108 @@ def config_home() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or f"{HOME}/.config") / "opencode"
 
 
-def config_files(worktree: str) -> list[Path]:
-    """Return config files in OpenCode's merge order: global, direct files, then .opencode files.
+SYSTEM_CONFIG = Path("/etc/opencode")
+GLOBAL_PROJECT = "global"
 
-    Project files are discovered from the filesystem root down to the worktree.
+
+def directory_files(directory: Path) -> list[Path]:
+    return [directory / name for name in CONFIG_NAMES]
+
+
+def load_config(label: str, text: str) -> dict | None:
+    try:
+        data = json.loads(strip_jsonc(text))
+    except json.JSONDecodeError as error:
+        print(f"warning: skipped unreadable config {label}: {error}", file=sys.stderr)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def overlay_enabled(documents: list[tuple[str, dict]]) -> bool:
+    """Resolve the project_overlay flag as OpenCode's FlagResolve does for release builds.
+
+    OPENCODE_FLAGS wins (a name, '-name', or 'all'); then experimental.project_overlay from the
+    last document that sets 'experimental'; then experimental.all_flags from the last document
+    that sets it. Release builds default to off (local and dev builds, which default to on, are
+    not detectable here).
     """
-    files = [config_home() / name for name in CONFIG_NAMES]
+    flags: dict[str, bool] = {}
+    for item in (os.environ.get("OPENCODE_FLAGS") or "").split(","):
+        item = item.strip()
+        if item:
+            flags[item.lstrip("-")] = not item.startswith("-")
+    if "project_overlay" in flags:
+        return flags["project_overlay"]
+    if flags.get("all"):
+        return True
+    experimental = [
+        data["experimental"] for _, data in documents if isinstance(data.get("experimental"), dict)
+    ]
+    if experimental and "project_overlay" in experimental[-1]:
+        return experimental[-1]["project_overlay"] is True
+    all_flags = [item["all_flags"] for item in experimental if "all_flags" in item]
+    return bool(all_flags) and all_flags[-1] is True
+
+
+def config_documents(project_id: str, worktree: str) -> list[tuple[str, dict]]:
+    """Return (label, parsed config) pairs in OpenCode's load order (packages/core/src/config.ts).
+
+    Order: global files; the OPENCODE_CONFIG file; opencode.json(c) from the filesystem root down
+    to the worktree; .opencode/ directories in the same order; the per-project overlay directory
+    (~/.config/opencode/project/<project id>/) when its flag is on; OPENCODE_CONFIG_CONTENT; then
+    managed config in /etc/opencode. A worktree that is the global config directory reads only
+    itself, not its ancestors. The project walk starts at the worktree, not at a session's
+    subdirectory.
+    """
+    global_dir = config_home()
+    files = [(file, "global") for file in directory_files(global_dir)]
+    if explicit := os.environ.get("OPENCODE_CONFIG"):
+        files.append((Path(explicit), None))
     root = Path(worktree)
     if root.is_dir():
-        chain = [*reversed(root.parents), root]
-        files += [directory / name for directory in chain for name in CONFIG_NAMES]
-        files += [directory / ".opencode" / name for directory in chain for name in CONFIG_NAMES]
-    seen, result = set(), []
-    for file in files:
-        resolved = file.resolve()
-        if file.is_file() and resolved not in seen:
+        is_global = root.resolve() == global_dir.resolve()
+        chain = [root] if is_global else [*reversed(root.parents), root]
+        files += [(file, None) for directory in chain for file in directory_files(directory)]
+        files += [
+            (file, None) for directory in chain for file in directory_files(directory / ".opencode")
+        ]
+    # The global project (sessions outside any repository) has no overlay.
+    overlay = (
+        []
+        if project_id == GLOBAL_PROJECT
+        else [(file, None) for file in directory_files(global_dir / "project" / project_id)]
+    )
+    managed = [(file, "managed") for file in directory_files(SYSTEM_CONFIG)]
+
+    seen: set[Path] = set()
+
+    def load(entries: list[tuple[Path, str | None]]) -> list[tuple[str, dict]]:
+        documents = []
+        for file, label in entries:
+            resolved = file.resolve()
+            if resolved in seen or not file.is_file():
+                continue
             seen.add(resolved)
-            result.append(file)
-    return result
+            label = label or short_path(str(file))
+            try:
+                text = file.read_text()
+            except OSError as error:
+                print(f"warning: skipped unreadable config {label}: {error}", file=sys.stderr)
+                continue
+            if (data := load_config(label, text)) is not None:
+                documents.append((label, data))
+        return documents
+
+    below = load(files)
+    overlay_documents = load(overlay)
+    above = []
+    content = os.environ.get("OPENCODE_CONFIG_CONTENT")
+    if content and (data := load_config("OPENCODE_CONFIG_CONTENT", content)) is not None:
+        above.append(("OPENCODE_CONFIG_CONTENT", data))
+    above += load(managed)
+    if not overlay_enabled(below + above):
+        overlay_documents = []
+    return below + overlay_documents + above
 
 
 def expand_home(resource: str) -> str:
@@ -895,34 +1269,28 @@ def expand_home(resource: str) -> str:
     return resource
 
 
-_config_cache: dict[str, tuple[dict, ...]] = {}
+@cache
+def project_config(project_id: str, worktree: str) -> tuple[tuple[str, ...], tuple[dict, ...]]:
+    """Config document labels and top-level permission rules for a project.
 
-
-def config_rules(worktree: str) -> tuple[dict, ...]:
-    """Top-level permission rules for a project, each tagged with its source file.
-
-    Agent-specific and session-scoped rules are not included.
+    Each rule is tagged with its source label. Agent-specific and session-scoped rules are not
+    included.
     """
-    if worktree in _config_cache:
-        return _config_cache[worktree]
+    documents = config_documents(project_id, worktree)
     rules = list(BASE_RULES)
-    global_dir = config_home()
-    for file in config_files(worktree):
-        try:
-            data = json.loads(strip_jsonc(file.read_text()))
-        except (OSError, json.JSONDecodeError) as error:
-            print(f"warning: skipped unreadable config {file}: {error}", file=sys.stderr)
-            continue
-        source = "global" if file.parent == global_dir else short_path(str(file))
+    for label, data in documents:
         for rule in data.get("permissions") or []:
             if not isinstance(rule, dict):
                 continue
             resource = rule.get("resource", "")
             if rule.get("action") in PATH_ACTIONS:
                 resource = expand_home(resource)
-            rules.append({**rule, "resource": resource, "source": source})
-    _config_cache[worktree] = tuple(rules)
-    return _config_cache[worktree]
+            rules.append({**rule, "resource": resource, "source": label})
+    return tuple(label for label, _ in documents), tuple(rules)
+
+
+def config_rules(project: sqlite3.Row) -> tuple[dict, ...]:
+    return project_config(project["id"], project["worktree"])[1]
 
 
 def wildcard_variants(pattern: str) -> tuple[str, ...]:
@@ -1041,7 +1409,7 @@ def command_approvals(connection: sqlite3.Connection, args: argparse.Namespace) 
     counts = {"overrides": 0, "redundant": 0}
     for row in rows:
         project = by_id[row["project_id"]]
-        effect = approval_effect(row["action"], row["resource"], config_rules(project["worktree"]))
+        effect = approval_effect(row["action"], row["resource"], config_rules(project))
         kind = "overrides" if effect.startswith("overrides") else "redundant"
         counts[kind] += 1
         if args.effect not in ("all", kind):
@@ -1056,9 +1424,7 @@ def command_approvals(connection: sqlite3.Connection, args: argparse.Namespace) 
 
     if args.dir:
         print(f"project: {project_label(projects[0], duplicates)}  id: {projects[0]['id']}")
-        print(
-            "config: " + ", ".join(map(short_path, map(str, config_files(projects[0]["worktree"]))))
-        )
+        print("config: " + ", ".join(project_config(projects[0]["id"], projects[0]["worktree"])[0]))
     repeated = []
     for (action, resource), effects in sorted(groups.items(), key=order):
         total = sum(map(len, effects.values()))
@@ -1081,8 +1447,20 @@ def command_approvals(connection: sqlite3.Connection, args: argparse.Namespace) 
 
 
 def add_time_window(parser) -> None:
-    parser.add_argument("--since", type=parse_time, help="30m, 12h, 3d, 2w, or a local date/time")
-    parser.add_argument("--until", type=parse_time, help="same formats as --since")
+    parser.add_argument(
+        "--since", "--after", type=parse_time, help="30m, 12h, 3d, 2w, or a local date/time"
+    )
+    parser.add_argument("--until", "--before", type=parse_time, help="same formats as --since")
+
+
+def add_scopes_option(parser: argparse.ArgumentParser, default, default_text: str) -> None:
+    parser.add_argument(
+        "--in",
+        dest="scopes",
+        type=parse_scopes,
+        default=default,
+        help=f"comma-separated scopes from {', '.join(SCOPES)}, or all (default: {default_text})",
+    )
 
 
 def add_substring_option(parser: argparse.ArgumentParser) -> None:
@@ -1106,26 +1484,43 @@ def add_session_filters(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument("--title", help="title substring")
     group.add_argument("--agent", help="exact agent name, e.g. build or reviewer")
-    group.add_argument("--parent", metavar="ID", help="only child sessions of this session")
+    group.add_argument(
+        "--parent", metavar="ID", help="only child sessions of this session (implies children)"
+    )
+    group.add_argument(
+        "--session", dest="session_option", metavar="REF", help="only this session (ID or slug)"
+    )
     add_time_window(group)
     group.add_argument(
         "--include-current",
         action="store_true",
         help="include the calling session (excluded via $OPENCODE_SESSION_ID by default)",
     )
+    parser.set_defaults(session_id=None)
+
+
+def resolve_session_filter(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
+    """Resolve the session named positionally or with --session into args.session_id."""
+    ref = getattr(args, "session", None) or args.session_option
+    if ref:
+        args.session_id = resolve_session(connection, ref)["id"]
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
+    parser = Parser(
         prog="opencode-sessions",
         description="Find and read OpenCode V2 sessions from the local database as prose.",
         epilog=(
             "Typical flow: 'list' or 'search' to identify a session, then 'show ID --grep TERM' "
-            "or 'show ID --range A:B' to read it; 'tools ID' for its tool calls and 'info ID' "
-            "for its permission state; 'approvals' audits saved 'Allow always' rules across "
-            "projects. For cross-session analysis, pipe 'tools --json', 'replies --json', or "
+            "or 'show ID --range A:B' to read it; 'tools ID' for its tool calls (including "
+            "calls made inside Code Mode 'execute' scripts) and 'info ID' for its permission "
+            "state; 'approvals' audits saved 'Allow always' rules across projects. For "
+            "cross-session analysis, pipe 'tools --json', 'replies --json', 'show --json', or "
             "'usage --json' (token usage per model request) into jq, and use 'reminders' for "
-            "reminder delivery. Message numbers in [brackets] are seq values."
+            "reminder delivery. Message numbers in [brackets] are seq values. Terms are literal, "
+            "case-insensitive text: quote a phrase to match it whole, separate words to require "
+            "each, and use 'a|b' for alternatives ('\\|' is a literal bar). A value that starts "
+            "with '-' needs '=' (--match=--flag) or '--' before search terms."
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1144,19 +1539,16 @@ def parse_args() -> argparse.Namespace:
         description=(
             "Results are grouped by session, ordered by most recent match. A term that starts "
             "with a letter or digit matches only where a word starts: 'LTI' finds 'LTIs' and "
-            "'canvasLTI' but not 'multi-line'."
+            "'canvasLTI' but not 'multi-line'. A quoted phrase is one term; 'a|b' matches either "
+            "alternative. Identifiers, paths, and errors usually live in tool output: add "
+            "'--in all' (or tool) when the default scopes find nothing. The notice scope holds "
+            "failed steps, interrupted turns, user shell commands, switches, and system notices."
         ),
     )
-    search.add_argument("terms", nargs="+")
+    search.add_argument("terms", nargs="+", help="terms; put '--' before terms that start with -")
     search.add_argument("--any", action="store_true", help="match any term instead of all")
     add_substring_option(search)
-    search.add_argument(
-        "--in",
-        dest="scopes",
-        type=parse_scopes,
-        default=DEFAULT_SCOPES,
-        help=f"comma-separated scopes from {', '.join(SCOPES)}, or all (default: user,text)",
-    )
+    add_scopes_option(search, DEFAULT_SCOPES, "user,text")
     add_session_filters(search)
     search.add_argument("--roots", action="store_true", help="exclude child sessions")
     add_limit(search, 15, "sessions")
@@ -1168,11 +1560,16 @@ def parse_args() -> argparse.Namespace:
         "show",
         help="print a session transcript as prose",
         description=(
-            "Prints user, assistant, compaction-summary, and background-result (subagent "
-            "reports, shell completions) text; tools and reasoning on request."
+            "Prints user (with attachment names), assistant, compaction-summary, "
+            "background-result (subagent reports, shell completions, automation wakes), and "
+            "notice text (failed steps, interrupted turns, user shell commands, switches, "
+            "system notices); tools and reasoning on request. Tool lines include calls made "
+            "inside Code Mode scripts, marked 'via execute'. Sessions with more than "
+            f"{CHILD_PREVIEW} children print a count instead of each child."
         ),
     )
     show.add_argument("session", help="session ID or slug")
+    add_scopes_option(show, None, ",".join(SHOW_SCOPES))
     show.add_argument(
         "--range", metavar="A:B", type=parse_range, help="seq range; either end may be omitted"
     )
@@ -1197,18 +1594,41 @@ def parse_args() -> argparse.Namespace:
         "--tool-output", action="store_true", help="add tool output (implies --tools)"
     )
     show.add_argument("--reasoning", action="store_true", help="add reasoning text")
-    show.add_argument("--max-chars", type=int, default=800, help="per-block text limit")
+    show.add_argument(
+        "--max-chars",
+        "--width",
+        type=int,
+        default=800,
+        help="per-block text limit; 0 disables (default: 800)",
+    )
     show.add_argument(
         "--full", action="store_true", help="disable text and tool-summary length limits"
     )
+    add_json_option(show)
+    # Accepted so a habit from the other commands does not fail; show reads any session by ref.
+    show.add_argument("--include-current", action="store_true", help=argparse.SUPPRESS)
     show.set_defaults(handler=command_show)
 
-    tools = commands.add_parser("tools", help="list tool calls, newest first")
+    tools = commands.add_parser(
+        "tools",
+        help="list tool calls, newest first",
+        description=(
+            "Calls a Code Mode 'execute' script made are listed after it, marked 'via execute'; "
+            "they have no output of their own (it is part of the script's output). --match "
+            "checks the text shown (call summary and output), so text copied from output works."
+        ),
+    )
     tools.add_argument("session", nargs="?", help="only this session (ID or slug)")
     tools.add_argument("--name", help="tool name substring, e.g. shell or research_")
-    tools.add_argument("--status", choices=("completed", "error", "running", "pending"))
     tools.add_argument(
-        "--match", action="append", metavar="TERM", help="input/output substring (repeatable)"
+        "--status",
+        choices=("completed", "error", "running", "streaming", "pending", "interrupted"),
+    )
+    tools.add_argument(
+        "--match",
+        action="append",
+        metavar="TERM",
+        help="substring of the call or output; 'a|b' for alternatives (repeatable)",
     )
     tools.add_argument("--output", action="store_true", help="print output for successful calls")
     tools.add_argument(
@@ -1219,7 +1639,7 @@ def parse_args() -> argparse.Namespace:
     add_limit(tools, 40, "tool calls")
     tools.add_argument("--width", type=int, default=160, help="half the output line limit")
     add_json_option(tools)
-    tools.set_defaults(handler=command_tools, session_id=None)
+    tools.set_defaults(handler=command_tools)
 
     replies = commands.add_parser(
         "replies",
@@ -1236,7 +1656,7 @@ def parse_args() -> argparse.Namespace:
     add_limit(replies, 40, "replies")
     replies.add_argument("--width", type=int, default=160, help="half the text line limit")
     add_json_option(replies)
-    replies.set_defaults(handler=command_replies, session_id=None)
+    replies.set_defaults(handler=command_replies)
 
     usage = commands.add_parser(
         "usage",
@@ -1244,7 +1664,10 @@ def parse_args() -> argparse.Namespace:
         description=(
             "One row per model request: each assistant step and each compaction summary, "
             "with its model and token counts. 'in' is uncached input; a request's prompt size "
-            "is in + read + write. History a fork copied from its parent is not repeated."
+            "is in + read + write. History a fork copied from its parent is not repeated. "
+            "From OpenCode 2.4.4 (2026-12-02) on, token counts are scaled to the context size "
+            "the provider reports, so they can differ from billed tokens; cost stays the "
+            "billed amount. Compare token counts across that date with care."
         ),
     )
     usage.add_argument("session", nargs="?", help="only this session (ID or slug)")
@@ -1252,7 +1675,7 @@ def parse_args() -> argparse.Namespace:
     usage.add_argument("--roots", action="store_true", help="exclude child sessions")
     add_limit(usage, 40, "requests")
     add_json_option(usage)
-    usage.set_defaults(handler=command_usage, session_id=None)
+    usage.set_defaults(handler=command_usage)
 
     reminders = commands.add_parser(
         "reminders",
@@ -1268,7 +1691,7 @@ def parse_args() -> argparse.Namespace:
     add_session_filters(reminders)
     reminders.add_argument("--roots", action="store_true", help="exclude child sessions")
     add_limit(reminders, 30, "sessions")
-    reminders.set_defaults(handler=command_reminders, session_id=None)
+    reminders.set_defaults(handler=command_reminders)
 
     info = commands.add_parser(
         "info",
@@ -1281,6 +1704,7 @@ def parse_args() -> argparse.Namespace:
     )
     info.add_argument("session", help="session ID or slug")
     info.add_argument("--json", action="store_true", help="print the decoded record as JSON")
+    info.add_argument("--include-current", action="store_true", help=argparse.SUPPRESS)
     info.set_defaults(handler=command_info)
 
     approvals = commands.add_parser(
@@ -1289,8 +1713,10 @@ def parse_args() -> argparse.Namespace:
         description=(
             "Lists saved approvals for every project, or one project with --dir, grouped by "
             "pattern. Each approval is compared with the project's configured rules (OpenCode "
-            "defaults, global config, then project opencode.json(c) and .opencode/ files from "
-            "the worktree upward): 'overrides ask' names the ask rules it bypasses; 'no effect' "
+            "defaults, global config, OPENCODE_CONFIG, project opencode.json(c) and .opencode/ "
+            "files from the worktree upward, the project_overlay directory when that flag is "
+            "on, OPENCODE_CONFIG_CONTENT, and managed /etc/opencode config): 'overrides ask' "
+            "names the ask rules it bypasses; 'no effect' "
             "means config already allows or denies everything it covers (a deny always wins). "
             "Patterns are compared by wildcard overlap, so an override may cover only some "
             "commands. Agent-specific and session-scoped rules are not considered."
@@ -1314,6 +1740,8 @@ def main() -> int:
     args = parse_args()
     try:
         with connect() as connection:
+            if hasattr(args, "session_option"):
+                resolve_session_filter(connection, args)
             args.handler(connection, args)
     except UsageError as error:
         print(f"Error: {error}", file=sys.stderr)
