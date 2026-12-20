@@ -30,10 +30,13 @@ export const wrap = (...sections: string[]) =>
   ["<system-reminder>", sections.join("\n\n"), "</system-reminder>"].join("\n");
 
 /**
- * Register primary-loop delivery before the configured authentication plugin's HTTP hooks.
+ * Register delivery before the configured authentication plugin's HTTP hooks.
  * Native Claude reminders expire after the next user/tool-result message; other models get a
  * persistent reminder only at user boundaries. Neither path rewrites tool output or backfills
  * unseen historical boundaries. Persist before dispatch so retries and restarts replay exact text.
+ * Only agent-loop requests record new reminders. Every other request kind replays recorded ones:
+ * compaction and generate requests extend the session's request, and omitting a sent reminder
+ * there changes the prefix, so the provider drops later thinking blocks and misses the cache.
  * Start new sessions when adopting this protocol; previous plugins did not record sent reminders.
  * Journals retain reminder text and hashes, not transcript content. They grow with session history;
  * move to per-boundary storage if whole-journal reads/writes become an operational bottleneck.
@@ -75,29 +78,32 @@ export async function injectReminders(ctx: Plugin.Context, reminders: Reminders)
     }
   }
 
-  await ctx.session.hook("context", async (event) => {
-    if (supportsNativeReminders(event.model) || !(await eligible(event.sessionID))) return;
-    event.messages = await replay(event.sessionID, event.model, (lookup) => {
-      let prefix = "";
-      let tail = event.messages.length - 1;
-      while (tail >= 0 && event.messages[tail].role === "system") tail--;
-      return event.messages.map((message, index) => {
-        if (message.role === "system") return message;
-        prefix = extendPrefix(prefix, message);
-        if (message.role !== "user") return message;
-        const text = lookup(prefix, index === tail ? "turn" : undefined);
-        if (!text || message.content.some((part) => part.type === "text" && part.text === text)) {
-          return message;
-        }
-        return { ...message, content: [...message.content, { type: "text" as const, text }] };
+  for (const kind of ["context", "compaction", "generate", "title"] as const) {
+    const records = kind === "context";
+    await ctx.session.hook(kind, async (event) => {
+      if (supportsNativeReminders(event.model) || !(await eligible(event.sessionID))) return;
+      event.messages = await replay(event.sessionID, event.model, (lookup) => {
+        let prefix = "";
+        let tail = event.messages.length - 1;
+        while (tail >= 0 && event.messages[tail].role === "system") tail--;
+        return event.messages.map((message, index) => {
+          if (message.role === "system") return message;
+          prefix = extendPrefix(prefix, message);
+          if (message.role !== "user") return message;
+          const text = lookup(prefix, records && index === tail ? "turn" : undefined);
+          if (!text || message.content.some((part) => part.type === "text" && part.text === text)) {
+            return message;
+          }
+          return { ...message, content: [...message.content, { type: "text" as const, text }] };
+        });
       });
     });
-  });
+  }
 
   await ctx.session.hook(
     "http.request",
     async (event) => {
-      if (event.kind !== "primary" || !supportsNativeReminders(event.model)) return;
+      if (!supportsNativeReminders(event.model)) return;
       if (!(await eligible(event.sessionID))) return;
       const request = event.request;
       if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/messages") {
@@ -110,8 +116,9 @@ export async function injectReminders(ctx: Plugin.Context, reminders: Reminders)
         !supportsNativeReminders({ providerID: event.model.providerID, id: body.model })
       )
         throw new Error("Native reminders require a supported Anthropic request model");
+      const records = event.kind === "primary";
       const output = await replay(event.sessionID, event.model, (lookup) =>
-        insertAnthropicReminders(body, lookup),
+        insertAnthropicReminders(body, records ? lookup : (anchor) => lookup(anchor)),
       );
       if (output === body) return;
       const headers = new Headers(request.headers);

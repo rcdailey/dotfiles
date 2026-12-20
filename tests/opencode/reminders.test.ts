@@ -95,9 +95,14 @@ async function harness(
       await dispatch("http.request", event);
       return { body: (await event.request.json()) as Body, headers: event.request.headers };
     },
-    async context(messages: Message[], model: RequestModel = openai, sessionID = "session") {
+    async context(
+      messages: Message[],
+      model: RequestModel = openai,
+      sessionID = "session",
+      hook = "context",
+    ) {
       const event = { sessionID, model, messages: structuredClone(messages) };
-      await dispatch("context", event);
+      await dispatch(hook, event);
       return event.messages;
     },
   };
@@ -202,6 +207,35 @@ test("auxiliary requests and non-user tails get no new reminders", async () => {
   expect((await host.http([])).body.messages).toEqual([]);
   expect((await host.http([user(), call()])).body.messages).toEqual([user(), call()]);
   expect(host.store.size).toBe(0);
+});
+
+// Compaction and generate requests extend the session's request, so they reuse its prompt cache
+// and thinking signatures only if every reminder already sent stays in place.
+test("auxiliary requests replay sent reminders unchanged", async () => {
+  const host = await harness();
+  const sent = await host.http([user(), call(), result()]);
+  const journal = structuredClone([...host.store]);
+  const answer = { role: "assistant", content: [{ type: "text", text: "Fixed" }] };
+  const summarize = user("Summarize the conversation");
+  for (const kind of ["compaction", "generate"]) {
+    const messages = [user(), call(), result(), answer, summarize];
+    const { body } = await host.http(messages, anthropic, kind);
+    expect(body.messages).toEqual([...sent.body.messages, answer, summarize]);
+  }
+  expect([...host.store]).toEqual(journal);
+});
+
+test("fallback auxiliary requests replay sent reminders unchanged", async () => {
+  const host = await harness();
+  const sent = await host.context([user()]);
+  const journal = structuredClone([...host.store]);
+  for (const hook of ["compaction", "generate"]) {
+    expect(await host.context([user()], openai, "session", hook)).toEqual(sent);
+  }
+  expect(await host.context([user("Unsent")], openai, "session", "compaction")).toEqual([
+    user("Unsent"),
+  ]);
+  expect([...host.store]).toEqual(journal);
 });
 
 test("compaction, provider switches, undo, and sessions stay isolated", async () => {
