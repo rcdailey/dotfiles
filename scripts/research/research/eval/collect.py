@@ -14,9 +14,6 @@ import click
 from research.eval import cli
 from research.eval._data import QUERIES, url_key, write_jsonl
 
-# `opencode-sessions tools --full` prints each call as a header line ending in its JSON input,
-# followed by its output when `--output` is set.
-_CALL = re.compile(r"^(ses_\S+) \[(\d+)\] (\S+) \S+\s+(research_\w+) \[(\w+)\] (\{.*\})\s*$")
 _DISCOVERED = re.compile(r"^\s*Discovered: (\S+)", re.MULTILINE)
 _SUBAGENT_PREAMBLE = "You are a subagent spawned by another session."
 _TASK_CHARS = 3000
@@ -33,47 +30,46 @@ def _sessions(*args: str) -> str:
     return result.stdout
 
 
-def _calls(text: str) -> list[dict]:
-    """Split tool-call listings into header fields plus output text."""
-    calls: list[dict] = []
-    for line in text.splitlines():
-        match = _CALL.match(line)
-        if match:
-            try:
-                args = json.loads(match[6])
-            except json.JSONDecodeError:
-                calls.append({"skip": True, "output": []})
-                continue
-            calls.append(
-                {
-                    "session": match[1],
-                    "seq": int(match[2]),
-                    "date": match[3],
-                    "status": match[5],
-                    "args": args,
-                    "output": [],
-                }
-            )
-        elif calls:
-            calls[-1]["output"].append(line)
-    return [c for c in calls if not c.get("skip")]
+def _records(*args: str) -> list[dict]:
+    """Parse JSON-lines output; str.splitlines would also split at U+2028 inside JSON strings."""
+    return [json.loads(line) for line in _sessions(*args).split("\n") if line]
+
+
+def _calls(name: str, *args: str) -> list[dict]:
+    """Return the direct calls of one tool from `opencode-sessions tools --json`.
+
+    Calls nested in another tool (marked by `via`) and calls without object input are skipped.
+    """
+    calls = []
+    for record in _records("tools", "--name", name, "--json", *args):
+        if record["name"] != name or record["via"] or not isinstance(record["input"], dict):
+            continue
+        calls.append(
+            {
+                "session": record["session"],
+                "seq": record["seq"],
+                "date": record["time"].split()[0],
+                "status": record["status"],
+                "args": record["input"],
+                "output": record.get("output") or "",
+            }
+        )
+    return calls
 
 
 def _task(session: str) -> str:
     """Return the caller's request that started a researcher session."""
-    text = _sessions("show", session, "--range", "0:", "-n", "1", "--full")
-    match = re.search(
-        r"^--- \[\d+\] user [^\n]*\n(.*?)(?=^\[\d+ later messages|\Z)",
-        text,
-        re.DOTALL | re.MULTILINE,
+    messages = _records(
+        "show", session, "--in", "user", "--range", "0:", "-n", "1", "--full", "--json"
     )
-    if not match:
+    if not messages:
         return ""
-    return match[1].replace(_SUBAGENT_PREAMBLE, "").strip()[:_TASK_CHARS]
+    request = "\n".join(block["text"] for block in messages[0]["blocks"])
+    return request.replace(_SUBAGENT_PREAMBLE, "").strip()[:_TASK_CHARS]
 
 
 def _replayable(call: dict) -> bool:
-    output = "\n".join(call["output"])
+    output = call["output"]
     domains = call["args"].get("domains") or []
     return (
         call["status"] == "completed"
@@ -101,14 +97,10 @@ def collect(data_dir: Path, since: str, size: int, seed: int) -> None:
         raise click.ClickException(
             f"{data_dir / QUERIES} exists; collect a new sample into another --dir"
         )
-    common = ["--agent", "researcher", "--since", since, "-n", "0", "--full"]
-    searches = [
-        c
-        for c in _calls(_sessions("tools", "--name", "research_search", "--output", *common))
-        if _replayable(c)
-    ]
+    common = ["--agent", "researcher", "--since", since, "-n", "0"]
+    searches = [c for c in _calls("research_search", "--output", *common) if _replayable(c)]
     fetched: dict[str, list[tuple[int, str]]] = defaultdict(list)
-    for call in _calls(_sessions("tools", "--name", "research_fetch", *common)):
+    for call in _calls("research_fetch", *common):
         if url := call["args"].get("url"):
             fetched[call["session"]].append((call["seq"], url_key(url)))
 
@@ -131,7 +123,7 @@ def collect(data_dir: Path, since: str, size: int, seed: int) -> None:
         session = call["session"]
         if session not in tasks:
             tasks[session] = _task(session)
-        discovered = _DISCOVERED.findall("\n".join(call["output"]))
+        discovered = _DISCOVERED.findall(call["output"])
         later = {key for seq, key in fetched[session] if seq > call["seq"]}
         args = call["args"]
         records.append(
