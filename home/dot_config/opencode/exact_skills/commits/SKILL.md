@@ -60,4 +60,4 @@ In order:
 - Read as a maintainer without the conversation: if why the change was needed, or why a surprising
   choice was deliberate, depends on missing context, replace abstract shorthand with concrete cause
   and consequence.
-- Follow repository commit rules and report the resulting short SHA and subject.
+- Follow repository commit rules and report the resulting short SHA, not the message.
