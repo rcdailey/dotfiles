@@ -52,7 +52,7 @@ bin = "plannotator"
 linux-x64 = { asset_pattern = "plannotator-linux-x64" }
 macos-arm64 = { asset_pattern = "plannotator-darwin-arm64" }
 
-[tools."aqua:anomalyco/opencode"]
+[tools."github:anomalyco/opencode"]
 version = "latest"
 # No service restart here: during `mise upgrade` this can run before the upgrade finishes, so
 # topgrade's "OpenCode plugins" command restarts the service afterward
