@@ -70,7 +70,7 @@ customCommands:
     key: CommitArgs
   command: >-
     opencode run --title "lazygit commit" --agent build
-    --model "anthropic/claude-sonnet-5-5#medium"
+    --model "anthropic/claude-sonnet-5-6#medium"
     {{printf "Commit authorized. %s"
     (or .Form.CommitArgs "Commit only the staged changes.") | quote}}
   loadingText: OpenCode is committing...

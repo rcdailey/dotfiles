@@ -15,7 +15,7 @@ type WireMessage = {
 };
 type Body = { messages: WireMessage[]; system: Array<Record<string, unknown>> };
 
-const anthropic: RequestModel = { providerID: "anthropic", id: "claude-opus-5-5" };
+const anthropic: RequestModel = { providerID: "anthropic", id: "claude-opus-5-6" };
 const openai = { providerID: "openai", id: "gpt-6-astra" };
 const checkpoint = { type: "ephemeral" };
 const user = (text = "Fix the tests") => ({
