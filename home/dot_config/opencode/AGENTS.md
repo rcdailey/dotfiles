@@ -47,6 +47,14 @@ rg -g "*.py" "pattern" path/    # restrict search to a glob
 rg --hidden -g "!**/.git/**"    # include dot-directories
 ```
 
+## File Reads
+
+- Search first, then read only the ranges the task needs, each in one generous slice.
+- Read a whole file without searching only when the file itself is the subject (reviewing or
+  restructuring it) or an instruction requires it. After searching, do so only when the relevant
+  parts span most of it.
+- To use existing code, read its public interface; to copy a pattern, read one or two examples.
+
 ## OpenCode Sessions
 
 - To find or read past OpenCode sessions, MUST use `opencode-sessions` (`list`/`search` to identify,
