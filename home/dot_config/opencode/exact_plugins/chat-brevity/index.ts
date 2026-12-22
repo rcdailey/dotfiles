@@ -7,10 +7,14 @@ import { injectReminders, wrap } from "../lib/system-reminder.ts";
 // that fade over long tool loops (reply length and how a turn ends); restating others dilutes
 // these and creates a second copy to keep in sync.
 
-const CALIBRATION = "Follow Chat Style: the user can act on your reply after one read.";
+// Keep the word limit even though replies overshoot it: it anchors length. On claude-opus-5-5, 16%
+// of replies passed 150 words with the limit (to 2026-11-29) and 62-64% without it (after).
+const CALIBRATION = [
+  "Follow Chat Style: the user can act on your reply after one read. Keep it under 120 words unless",
+  "the user asked for detail or a loaded skill or command defines the format.",
+].join(" ");
 
-// Each model family errs in one direction from that aim. Word ceilings were ignored (45% of
-// replies exceeded 120 words); a model cannot count while it writes, but it can check a shape.
+// Each model family errs in one direction from that aim.
 const ANTHROPIC_LENGTH = [
   "You tend to pad. The first sentence answers; then only the key reason and what the user needs",
   "to act. Mention process only as evidence, in one clause. No closing recap.",

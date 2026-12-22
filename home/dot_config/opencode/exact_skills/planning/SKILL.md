@@ -81,9 +81,10 @@ implementation.
   yourself. Use a conservative, reversible default for a technical unknown that affects no contract
   or acceptance outcome, and record the assumption.
 
-- Ask in rounds. A round holds every open decision whose prerequisites are settled; a question whose
-  options depend on another open question waits for a later round. After each answer, recompute the
-  round from what is now settled.
+- Ask in rounds. A round holds open decisions whose prerequisites are settled, up to Chat Style's
+  question limit, starting with those that most other decisions depend on. The rest, and any
+  question whose options depend on another open question, wait for a later round. After each answer,
+  recompute the round from what is now settled.
 
 - Ask in chat, not with the question tool, so the user can answer in their own words. Separate
   questions with a horizontal rule and format each as:
