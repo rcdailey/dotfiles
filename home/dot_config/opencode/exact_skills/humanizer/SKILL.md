@@ -13,8 +13,10 @@ description: >-
 Write natural prose without flattening the author's voice. Remove recognizable AI habits, preserve
 meaning, and match the audience.
 
-For emails, GitHub comments, and other text written on the user's behalf, read the User Voice
-Profile at the end before drafting. It overrides the general guidance.
+For emails, GitHub comments, and other text written on the user's behalf, read `voice-profile.md`
+(the User Voice Profile) in this skill's directory before drafting. It overrides the general
+guidance. It is a private local file; when it is missing, tell the user and use the general
+guidance.
 
 ## Choose the mode
 

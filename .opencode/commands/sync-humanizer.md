@@ -33,7 +33,6 @@ Read the local skill. Capture these local-owned sections exactly:
 - `Core rules`
 - `Internal process`
 - `Compact example`
-- The complete `BEGIN LOCAL ADDITION` through `END LOCAL ADDITION` block
 
 Treat the numbered pattern catalog and detection guidance as upstream-owned behavior.
 
@@ -71,10 +70,12 @@ Merge contract:
 - When uncertain whether wording carries detection behavior, retain it, unless it fails the voice
   check below.
 - Voice check: compare every watch term, rule, and example in the catalog (new, changed, or kept
-  from earlier syncs) against the User Voice Profile. When one flags a phrase or habit the profile
-  prescribes, remove the term or rule, or rewrite the example to show the same distinction without
-  that phrase, and report it. Profile precedence is not enough: the catalog still drives edits to
-  the user's own drafts. When the overlap is partial, ask the user.
+  from earlier syncs) against the User Voice Profile
+  (`~/.config/opencode/skills/humanizer/voice-profile.md`; stop if it is missing, and never copy its
+  text into this repository). When one flags a phrase or habit the profile prescribes, remove the
+  term or rule, or rewrite the example to show the same distinction without that phrase, and report
+  it. Profile precedence is not enough: the catalog still drives edits to the user's own drafts.
+  When the overlap is partial, ask the user.
 
 ### 6. Review
 
@@ -102,7 +103,7 @@ newest reviewed upstream commit; the commit that lands the sync ends its message
 ## Rules
 
 - MUST use `gh api` to fetch the upstream file (not webfetch or git clone)
-- MUST preserve all local-owned sections, especially the marked user voice block
+- MUST preserve all local-owned sections
 - MUST preserve upstream detection behavior except where it fails the voice check; effectiveness
   outranks token reduction
 - MUST NOT collapse numbered patterns into categories or remove their calibration examples

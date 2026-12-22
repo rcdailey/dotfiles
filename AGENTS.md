@@ -152,8 +152,11 @@ copy of upstream text. Port upstream changes with `.opencode/commands/sync-grill
 `home/dot_config/opencode/exact_skills/humanizer/SKILL.md` is a semantic compression of
 [blader/humanizer](https://github.com/blader/humanizer), not a verbatim copy. Sync it with
 `.opencode/commands/sync-humanizer.md`. MUST merge upstream detection behavior into the local
-structure; MUST NOT overwrite the skill. Preserve every local-owned section exactly, especially the
-marked `User Voice Profile` block.
+structure; MUST NOT overwrite the skill. Preserve every local-owned section exactly.
+
+The User Voice Profile lives only in the unmanaged `~/.config/opencode/skills/humanizer/` file
+`voice-profile.md`. This repository is public: MUST NOT add that profile, or any health, employer,
+or other personal detail about the user, to a file or commit message here.
 
 ## Constraints
 

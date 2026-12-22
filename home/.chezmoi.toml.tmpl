@@ -7,6 +7,9 @@
 {{- $terminal_font_size := promptIntOnce . "terminal.fontSize"
     "Terminal font size (points)" 10 -}}
 
+{{- /* Prompted because this repository is public */ -}}
+{{- $rbw_email := promptStringOnce . "rbwEmail" "Bitwarden account email" -}}
+
 ######################################################################################
 ## According to the docs, this must remain above all other configuration
 encryption = "age"
@@ -26,6 +29,7 @@ color = "on"
 [data]
     env = {{ $env | quote }}
     opencodeProvider = {{ $opencode_provider | quote }}
+    rbwEmail = {{ $rbw_email | quote }}
 
 [data.terminal]
     fontSize = {{ $terminal_font_size }}
