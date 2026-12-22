@@ -49,11 +49,12 @@
         ".xml", ".graphql", ".gql",
       ],
     },
+    // Only the final extension is matched, so the wrappers filter by file name: md-format leaves
+    // templates other than .md.tmpl untouched, and mise-format leaves non-mise TOML untouched.
     "markdown": {
       "command": ["md-format", "$FILE"],
-      "extensions": [".md", ".mdx", ".md.tmpl"],
+      "extensions": [".md", ".mdx", ".tmpl"],
     },
-    // Extensions cannot select by file name; mise-format leaves non-mise TOML untouched
     "mise": {
       "command": ["mise-format", "$FILE"],
       "extensions": [".toml"],

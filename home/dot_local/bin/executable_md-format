@@ -2,11 +2,32 @@
 # Format one Markdown file with rumdl. Prose is reflowed only where a rumdl or markdownlint
 # config sets a line length, so repos that do not hard-wrap keep their line breaks. An
 # .editorconfig max_line_length alone does not count: `rumdl config get` does not report it.
+#
+# OpenCode picks formatters by final extension only, so it calls this for every .tmpl file;
+# templates other than .md.tmpl exit untouched. Rumdl does not understand template actions and can
+# break them (it wraps inside quoted strings), so a .md.tmpl file is restored, with exit status 1,
+# when formatting would change any line that contains `{{`.
 set -euo pipefail
+
+file=${1##*/}
+[[ $file != *.tmpl || $file == *.md.tmpl ]] || exit 0
 
 cd "$(dirname "$1")"
 reflow=()
 if [[ $(rumdl config get MD013.line-length) != *"[from default]"* ]]; then
   reflow=(--config MD013.reflow=true --config 'MD013.reflow-mode="normalize"')
 fi
-exec rumdl fmt --silent ${reflow[@]+"${reflow[@]}"} -- "${1##*/}"
+format=(rumdl fmt --silent ${reflow[@]+"${reflow[@]}"} -- "$file")
+[[ $file == *.tmpl ]] || exec "${format[@]}"
+
+original=$(mktemp)
+trap 'rm -f "$original"' EXIT
+cp -- "$file" "$original"
+status=0
+"${format[@]}" || status=$?
+if ! cmp -s <(grep -F '{{' "$original") <(grep -F '{{' -- "$file"); then
+  cat "$original" >"$file"
+  echo "md-format: $1 left unformatted; rumdl would change template actions" >&2
+  exit 1
+fi
+exit "$status"
