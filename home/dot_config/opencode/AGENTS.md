@@ -67,6 +67,13 @@ rg --hidden -g "!**/.git/**"    # include dot-directories
   matters (`--stat` first for large commits). MUST NOT base a historical claim on subject lines
   alone; bodies carry the rationale.
 
+## Remote Services
+
+- Before looping a command that calls a remote service, read its `--help` for a way to do the work
+  in one call: query syntax, multiple arguments, a batch form, or one bulk fetch filtered locally.
+  Use it if the results still answer the question; loop only when none does. This applies to every
+  follow-up round, not only the first.
+
 ## GitHub API
 
 - `gh api` commands MUST use `--method` explicitly.
