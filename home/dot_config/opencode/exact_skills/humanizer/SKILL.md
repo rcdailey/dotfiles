@@ -2,10 +2,10 @@
 name: humanizer
 description: >-
   Use before each draft or revision of text a person will read, wherever the draft appears and
-  whoever sent it: posts and replies on GitHub, Linear, Slack, or email (bots included), docs, and
-  release notes, including drafts shown inside a chat reply and drafts the user wrote. Do NOT use
-  for text only agents read (subagent prompts, handoffs), chat replies with no draft, code, commit
-  messages, or structured data.
+  whoever sent it: tickets, posts and replies on GitHub, Linear, Slack, or email (bots included),
+  docs, and release notes, including drafts shown inside a chat reply and drafts the user wrote. Do
+  NOT use for text only agents read (subagent prompts, handoffs), chat replies with no draft, code,
+  commit messages, or structured data.
 ---
 
 # Humanizer
@@ -13,10 +13,10 @@ description: >-
 Write natural prose without flattening the author's voice. Remove recognizable AI habits, preserve
 meaning, and match the audience.
 
-For emails, GitHub comments, and other text written on the user's behalf, read `voice-profile.md`
-(the User Voice Profile) in this skill's directory before drafting. It overrides the general
-guidance. It is a private local file; when it is missing, tell the user and use the general
-guidance.
+For emails, comments, tickets in any tracker (new or edited), and other text written on the user's
+behalf, read `voice-profile.md` (the User Voice Profile) in this skill's directory before drafting.
+It overrides the general guidance. It is a private local file; when it is missing, tell the user and
+use the general guidance.
 
 ## Choose the mode
 
