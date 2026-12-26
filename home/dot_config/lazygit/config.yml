@@ -32,12 +32,12 @@ keybinding:
     nextPage: <pgdown>
     scrollLeft: "<"
     scrollRight: ">"
-    gotoTop: "<ctrl+shift+f12>"  # conflicts with scrollLeft
-    gotoBottom: "<ctrl+shift+f12>"  # conflicts with scrollRight
-    scrollUpMain: ","
-    scrollDownMain: "."
-    nextItem-alt: "<ctrl+shift+f12>"
-    prevItem-alt: "<ctrl+shift+f12>"
+    gotoTop: ["<ctrl+shift+f12>", <home>]  # conflicts with scrollLeft
+    gotoBottom: ["<ctrl+shift+f12>", <end>]  # conflicts with scrollRight
+    scrollUpMain: [",", K, <ctrl+u>]
+    scrollDownMain: [".", J, <ctrl+d>]
+    nextItem: [<down>, "<ctrl+shift+f12>"]
+    prevItem: [<up>, "<ctrl+shift+f12>"]
     nextTab: ["]", <s-right>]
     prevTab: ["[", <s-left>]
     openRecentRepos: "`"
