@@ -9,6 +9,8 @@
 
 {{- /* Prompted because this repository is public */ -}}
 {{- $rbw_email := promptStringOnce . "rbwEmail" "Bitwarden account email" -}}
+{{- $work_github_org := promptStringOnce . "workGithubOrg"
+    "Work GitHub organization (blank for none)" "" -}}
 
 ######################################################################################
 ## According to the docs, this must remain above all other configuration
@@ -30,6 +32,7 @@ color = "on"
     env = {{ $env | quote }}
     opencodeProvider = {{ $opencode_provider | quote }}
     rbwEmail = {{ $rbw_email | quote }}
+    workGithubOrg = {{ $work_github_org | quote }}
 
 [data.terminal]
     fontSize = {{ $terminal_font_size }}

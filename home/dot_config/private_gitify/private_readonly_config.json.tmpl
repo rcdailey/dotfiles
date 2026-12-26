@@ -1,0 +1,37 @@
+{
+  "settings": {
+    "designLanguage": "glass",
+    "showNotificationsCountInTray": false,
+    "showStatusIconColors": true
+  },
+  "filters": {
+{{- /* Work machines show only the work organization; all others hide it */}}
+{{- with .workGithubOrg }}
+    "{{ if eq $.env "work" }}include{{ else }}exclude{{ end }}SearchTokens": [
+      {{ printf "org:%s" . | quote }}
+    ],
+{{- end }}
+    "reasons": [
+      "mention",
+      "member_feature_requested",
+      "invitation",
+      "comment",
+      "author",
+      "assign",
+      "approval_requested",
+      "agent_session_finished",
+      "security_advisory_credit",
+      "security_alert",
+      "state_change",
+      "team_mention",
+      "manual",
+      "subscribed",
+      "other"
+    ],
+    "userTypes": [
+      "Organization",
+      "User",
+      "other"
+    ]
+  }
+}
