@@ -19,10 +19,12 @@ description: >-
   becomes a paragraph. Write unwrapped text; a global commit-msg hook joins bullets into one tight
   list, reflows, and validates. Never embed `\n` escapes in an argument; wrap an escape sequence the
   text names in backticks.
-- MUST NOT pass `--no-verify`. When the commit-msg hook rejects a message, edit the file it names
-  without reading it first (it holds your message, subject verbatim, body reflowed), then rerun the
-  same command with `-F <file>` in place of `-m`. When a pre-commit hook changes files, review the
-  changes, re-stage them, and rerun.
+- MUST NOT pass `--no-verify`; it also skips message formatting and validation. When the user or
+  repository allows skipping a pre-commit check, prefix the command with `SKIP=<hook-id>` instead.
+- When the commit-msg hook rejects a message, edit the file it names without reading it first (it
+  holds your message, subject verbatim, body reflowed), then rerun the same command with `-F <file>`
+  in place of `-m`. When a pre-commit hook changes files, review the changes, re-stage them, and
+  rerun.
 - Join `git commit` and explicitly requested dependent operations with `&&` in one invocation (e.g.,
   `&& git push && chezmoi apply -- <target>`). Skip verification calls when output and exit status
   establish the result. MUST NOT pipe `git commit` output through filters: the pipe replaces its
@@ -41,7 +43,8 @@ description: >-
 
 In order:
 
-1. Subject (required): the durable outcome, at most 72 characters; under Conventional Commits, the
+1. Subject (required): the durable outcome. Aim for 55 characters including any type and scope; the
+   hook rejects more than 72, and estimated lengths run short. Under Conventional Commits, the
    description after the colon starts lowercase.
 2. Context paragraphs: what prompted the change and why this approach, from relevant conversation
    context, not just the diff. Keep the concrete problem and its consequences, plus constraints or
