@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import subprocess
 import sys
 from collections.abc import Iterable
 from urllib.parse import urlparse
@@ -348,21 +347,13 @@ def fetch_cmd(
             elif len(parts) >= 4 and parts[2] == "blob":
                 ref = parts[3]
                 file_path = "/".join(parts[4:])
-                from research.scout._clone import ensure_ref, ensure_repo
+                from research.scout._clone import ensure_ref, ensure_repo, read_file
                 from research.scout._common import file_text
 
                 repo_dir = ensure_repo(owner, repo_name)
                 sha = ensure_ref(owner, repo_name, ref)
-                result_proc = subprocess.run(
-                    ["git", "show", f"{sha}:{file_path}"],
-                    capture_output=True,
-                    cwd=repo_dir,
-                    check=False,
-                )
-                if result_proc.returncode != 0:
-                    click.echo(f"error: file not found: {file_path} at ref {ref}", err=True)
-                    sys.exit(1)
-                content = f"Source: {url}\n\n{file_text(result_proc.stdout, file_path)}"
+                file = read_file(repo_dir, sha, file_path)
+                content = f"Source: {url}\n\n{file_text(file, file_path)}"
                 _emit_retrieved_output(content, [url], find, context, max_chars, offset)
                 return
 

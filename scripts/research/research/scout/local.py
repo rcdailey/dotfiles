@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
-import fnmatch
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import click
 
 from research._render import DEFAULT_MAX_CHARS, truncate_output
 from research._source_ledger import record_visible_sources
 from research.scout import cli
-from research.scout._clone import current_head, ensure_ref, ensure_repo
+from research.scout._clone import (
+    checkout_paths,
+    current_head,
+    ensure_ref,
+    ensure_repo,
+    list_paths,
+    read_file,
+    resolve_path,
+)
 from research.scout._common import file_text, github_url, parse_repo
 
 # Map common file extension aliases to ripgrep type names.
-# Only applied on the rg --type= path; git-grep uses raw extension globs.
 _TYPE_ALIASES: dict[str, str] = {
     "tsx": "ts",
     "jsx": "js",
@@ -26,29 +32,24 @@ _TYPE_ALIASES: dict[str, str] = {
 }
 
 
+def _open_commit(owner: str, name: str, ref: str | None) -> tuple[Path, str]:
+    """Return the local clone and the SHA to read: ``ref``, or the latest commit without one."""
+    repo_dir = ensure_repo(owner, name)
+    return repo_dir, ensure_ref(owner, name, ref) if ref else current_head(repo_dir)
+
+
 def _partition_paths(
-    repo_dir: Path,
-    paths: tuple[str, ...],
-    ref: str | None = None,
+    repo_dir: Path, sha: str, paths: tuple[str, ...]
 ) -> tuple[list[str], list[str]]:
-    """Return valid and missing repo-relative search paths."""
+    """Return resolved and missing repo-relative search paths."""
     valid: list[str] = []
     missing: list[str] = []
     for path in paths:
-        if ref is None:
-            exists = (repo_dir / path).exists()
-        elif path == ".":
-            exists = True
+        resolved = resolve_path(repo_dir, sha, path)
+        if resolved is None:
+            missing.append(path)
         else:
-            result = subprocess.run(
-                ["git", "cat-file", "-e", f"{ref}:{path}"],
-                capture_output=True,
-                text=True,
-                cwd=repo_dir,
-                check=False,
-            )
-            exists = result.returncode == 0
-        (valid if exists else missing).append(path)
+            valid.append(resolved)
     return valid, missing
 
 
@@ -80,7 +81,7 @@ def _report_missing_paths(valid: list[str], missing: list[str]) -> None:
 @click.option("--files-with-matches", "-l", is_flag=True, help="list matching files only")
 @click.option("--count", "-c", is_flag=True, help="count matching lines per file")
 @click.option("--line-number", "-n", is_flag=True, hidden=True, help="always on; accepted")
-@click.option("--ref", help="branch, tag, or SHA (uses git grep with PCRE)")
+@click.option("--ref", help="branch, tag, or SHA")
 @click.option("--max-chars", type=click.IntRange(min=0), default=DEFAULT_MAX_CHARS)
 def rg_cmd(
     repo: str,
@@ -101,11 +102,31 @@ def rg_cmd(
     ref: str | None,
     max_chars: int,
 ) -> None:
-    """Search cloned repo with ripgrep (auto-clones on first use)."""
+    """Search a repo with ripgrep, downloading only the files under the search paths."""
     owner, name = parse_repo(repo)
-    repo_dir = ensure_repo(owner, name)
-    # rg and git grep share these flag spellings.
-    shared_flags = [
+    repo_dir, sha = _open_commit(owner, name, ref)
+    valid_paths, missing_paths = _partition_paths(repo_dir, sha, paths)
+    _report_missing_paths(valid_paths, missing_paths)
+    search_paths = valid_paths or ["."]
+    args = [
+        "rg",
+        "--line-number",
+        "--no-heading",
+        "--with-filename",
+        "--color=never",
+        "--max-columns=200",
+        "--max-columns-preview",
+        "--no-follow",
+        # Accept lookaround and backreferences, which only the PCRE2 engine supports.
+        "--engine=auto",
+        # Search every committed file. Ignore files must not apply: which of them are present
+        # depends on the paths earlier calls downloaded.
+        "--hidden",
+        "--no-ignore",
+        *(["--ignore-case"] if ignore_case else []),
+        *(["--fixed-strings"] if fixed_strings else []),
+        *(f"--type={_TYPE_ALIASES.get(ft, ft)}" for ft in filetypes),
+        *(f"--glob={g}" for g in globs),
         *(["-C", str(context)] if context > 0 else []),
         *(["-A", str(after_context)] if after_context > 0 else []),
         *(["-B", str(before_context)] if before_context > 0 else []),
@@ -113,62 +134,16 @@ def rg_cmd(
         *(["-w"] if word_regexp else []),
         *(["-l"] if files_with_matches else []),
         *(["-c"] if count else []),
+        "--regexp",
+        pattern,
+        "--",
+        *search_paths,
     ]
-
-    if ref:
-        sha = ensure_ref(owner, name, ref)
-        source_ref = sha
-        valid_paths, missing_paths = _partition_paths(repo_dir, paths, sha)
-        _report_missing_paths(valid_paths, missing_paths)
-        # git grep [opts] -e PATTERN REV [-- pathspec...]
-        args = ["git", "grep", "--line-number", "--no-color"]
-        if ignore_case:
-            args.append("-i")
-        if fixed_strings:
-            args.append("--fixed-strings")
-        else:
-            # PCRE accepts the ripgrep syntax callers use without a ref, such as (?i).
-            args.append("--perl-regexp")
-        args.extend(shared_flags)
-        args.extend(["-e", pattern, sha])
-        # Pathspecs go after -- separator; use raw extension globs for git-grep
-        pathspecs = valid_paths
-        pathspecs.extend(globs)
-        for ft in filetypes:
-            pathspecs.append(f"*.{ft}")
-        if pathspecs:
-            args.append("--")
-            args.extend(pathspecs)
-        result = subprocess.run(args, capture_output=True, text=True, cwd=repo_dir, check=False)
-    else:
-        source_ref = current_head(repo_dir)
-        valid_paths, missing_paths = _partition_paths(repo_dir, paths)
-        _report_missing_paths(valid_paths, missing_paths)
-        args = [
-            "rg",
-            "--line-number",
-            "--no-heading",
-            "--color=never",
-            "--max-columns=200",
-            "--max-columns-preview",
-            "--no-follow",
-        ]
-        if ignore_case:
-            args.append("--ignore-case")
-        if fixed_strings:
-            args.append("--fixed-strings")
-        for ft in filetypes:
-            mapped = _TYPE_ALIASES.get(ft, ft)
-            args.append(f"--type={mapped}")
-        for g in globs:
-            args.extend(["--glob", g])
-        args.extend(shared_flags)
-        args.extend(["--regexp", pattern, "--"])
-        args.extend(valid_paths or (".",))
-        result = subprocess.run(args, capture_output=True, text=True, cwd=repo_dir, check=False)
+    files = checkout_paths(repo_dir, sha, search_paths)
+    result = subprocess.run(args, capture_output=True, text=True, cwd=files, check=False)
 
     if result.returncode == 0:
-        source = github_url(owner, name, "tree", source_ref)
+        source = github_url(owner, name, "tree", sha)
         output = f"source: {source}\n\n{result.stdout}"
         rendered = truncate_output(
             output,
@@ -188,7 +163,7 @@ def rg_cmd(
 @click.argument("repo")
 @click.argument("pattern")
 @click.option("--limit", "-L", type=int, default=100, help="max results (0 = no limit)")
-@click.option("--ref", help="branch, tag, or SHA (uses git ls-tree)")
+@click.option("--ref", help="branch, tag, or SHA")
 @click.option("--max-chars", type=click.IntRange(min=0), default=DEFAULT_MAX_CHARS)
 def find_cmd(
     repo: str,
@@ -197,32 +172,13 @@ def find_cmd(
     ref: str | None,
     max_chars: int,
 ) -> None:
-    """Find files in cloned repo by glob pattern (auto-clones on first use)."""
+    """Find files and directories by glob pattern, at any depth, without downloading contents."""
     owner, name = parse_repo(repo)
-    repo_dir = ensure_repo(owner, name)
-
-    if ref:
-        sha = ensure_ref(owner, name, ref)
-        source_ref = sha
-        result = subprocess.run(
-            ["git", "ls-tree", "-r", "--name-only", sha],
-            capture_output=True,
-            text=True,
-            cwd=repo_dir,
-            check=False,
-        )
-        if result.returncode != 0:
-            click.echo(f"error: git ls-tree failed: {result.stderr.strip()}", err=True)
-            sys.exit(1)
-        paths = [line for line in result.stdout.splitlines() if line]
-        matches = sorted(
-            p for p in paths if fnmatch.fnmatch(p, pattern) or fnmatch.fnmatch(p, f"*/{pattern}")
-        )
-    else:
-        source_ref = current_head(repo_dir)
-        matches = sorted(
-            p.relative_to(repo_dir) for p in repo_dir.rglob(pattern) if ".git" not in p.parts
-        )
+    repo_dir, sha = _open_commit(owner, name, ref)
+    anywhere = PurePosixPath("**") / pattern
+    matches = sorted(
+        path for path in list_paths(repo_dir, sha) if PurePosixPath(path).full_match(anywhere)
+    )
 
     if not matches:
         click.echo("no matches")
@@ -230,9 +186,9 @@ def find_cmd(
     total = len(matches)
     if limit > 0:
         matches = matches[:limit]
-    source = github_url(owner, name, "tree", source_ref)
+    source = github_url(owner, name, "tree", sha)
     output = f"source: {source}\n\n"
-    output += "\n".join(str(match) for match in matches)
+    output += "\n".join(matches)
     if limit > 0 and total > limit:
         output += f"\n\n... {total - limit} more matches (increase --limit)"
     rendered = truncate_output(
@@ -249,7 +205,7 @@ def find_cmd(
 @click.argument("path")
 @click.option("--limit", "-L", type=int, default=240, help="max lines (0 = no limit)")
 @click.option("--offset", type=int, default=0, help="skip first N lines")
-@click.option("--ref", help="branch, tag, or SHA (uses git show)")
+@click.option("--ref", help="branch, tag, or SHA")
 @click.option("--max-chars", type=click.IntRange(min=0), default=DEFAULT_MAX_CHARS)
 def cat_cmd(
     repo: str,
@@ -259,38 +215,10 @@ def cat_cmd(
     ref: str | None,
     max_chars: int,
 ) -> None:
-    """Read file from cloned repo (auto-clones on first use)."""
+    """Read one file, downloading only that file."""
     owner, name = parse_repo(repo)
-    repo_dir = ensure_repo(owner, name)
-
-    if ref:
-        sha = ensure_ref(owner, name, ref)
-        source_ref = sha
-        result = subprocess.run(
-            ["git", "show", f"{sha}:{path}"],
-            capture_output=True,
-            cwd=repo_dir,
-            check=False,
-        )
-        if result.returncode != 0:
-            err = result.stderr.decode(errors="replace").strip()
-            if "does not exist" in err or "Invalid object" in err:
-                click.echo(f"error: file not found at ref {ref}: {path}", err=True)
-            else:
-                click.echo(f"error: could not read file: {err}", err=True)
-            sys.exit(1)
-        content = file_text(result.stdout, path)
-    else:
-        source_ref = current_head(repo_dir)
-        file_path = repo_dir / path
-        if not file_path.exists():
-            click.echo(f"error: file not found: {path}", err=True)
-            sys.exit(1)
-        if not file_path.is_file():
-            click.echo(f"error: not a file: {path}", err=True)
-            sys.exit(1)
-
-        content = file_text(file_path.read_bytes(), path)
+    repo_dir, sha = _open_commit(owner, name, ref)
+    content = file_text(read_file(repo_dir, sha, path), path)
 
     all_lines = content.split("\n")
     total = len(all_lines)
@@ -299,7 +227,7 @@ def cat_cmd(
         lines = lines[offset:]
     if limit > 0:
         lines = lines[:limit]
-    source = github_url(owner, name, "blob", source_ref, path)
+    source = github_url(owner, name, "blob", sha, path)
     output = f"source: {source}\n\n" + "\n".join(lines)
     shown_through = offset + len(lines)
     if shown_through < total:

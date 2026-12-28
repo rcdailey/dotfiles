@@ -244,13 +244,15 @@ const GITHUB_TOOLS: Record<string, GitHubTool> = {
     },
   },
   rg: {
-    description: "Search file contents with ripgrep.",
+    description:
+      "Search file contents with ripgrep. Downloads every file under `path`, so pass it for " +
+      "large repositories.",
     arguments: ["repo", "pattern"],
     required: ["repo", "pattern"],
     properties: {
       repo,
-      pattern: text("Regex unless fixed_strings; ripgrep syntax, PCRE with ref"),
-      path: texts("Default repository root"),
+      pattern: text("Regex unless fixed_strings; ripgrep syntax"),
+      path: texts("Files or directories; default repository root"),
       glob: texts(),
       type: texts("ripgrep file types"),
       context: integer(),
