@@ -4,8 +4,8 @@ import type { Model, Plugin } from "@opencode/plugin";
 
 // Sets agent models from ~/.config/opencode/virtual-models.jsonc: the selected provider's map of
 // agent ID to "provider/model#variant". Applies once at startup; open sessions keep their model.
-// Also gives the build agent's model the provider's `buildCacheTtl`, if any, so the cache lifetime
-// follows the main model when it changes. Config model settings overlay this one.
+// Also sets the prompt-cache lifetime of every model matching a `cacheTtl` glob, whichever provider
+// is selected. Config model settings overlay this one.
 //
 // User plugins load before the built-in config plugin that reads agent Markdown files, so those
 // agents do not exist yet when this runs. Updating them creates them early and the config plugin
@@ -17,7 +17,7 @@ type CacheTtl = NonNullable<NonNullable<Model.Info["settings"]>["cache"]>["ttl"]
 type VirtualModels = {
   provider: string;
   providers: Record<string, Record<string, string>>;
-  buildCacheTtl?: Record<string, CacheTtl>;
+  cacheTtl: Record<string, CacheTtl>;
 };
 
 const CONFIG_PATH = path.join(
@@ -52,14 +52,21 @@ export const VirtualModels = {
       }
     });
 
-    const ttl = config.buildCacheTtl?.[config.provider];
-    if (!ttl || !models.build) return;
-    const build = parseRef(models.build);
+    const lifetimes = Object.entries(config.cacheTtl).map(([pattern, ttl]) => ({
+      glob: new Bun.Glob(pattern),
+      ttl,
+    }));
     await ctx.model.transform((editor) => {
-      // get() rather than update(), which would recreate a model an earlier transform removed.
-      const model = editor.get(build.providerID, build.id);
-      if (!model) return;
-      model.settings = { ...model.settings, cache: { ...model.settings?.cache, ttl } };
+      for (const { providerID, id } of editor.list()) {
+        const match = lifetimes.find(({ glob }) => glob.match(`${providerID}/${id}`));
+        if (!match) continue;
+        editor.update(providerID, id, (model) => {
+          model.settings = {
+            ...model.settings,
+            cache: { ...model.settings?.cache, ttl: match.ttl },
+          };
+        });
+      }
     });
   },
 } satisfies Plugin.Plugin;

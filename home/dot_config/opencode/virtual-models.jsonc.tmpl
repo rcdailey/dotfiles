@@ -4,12 +4,13 @@
 // unmapped so summaries use the session's model and reuse its prompt cache.
 {
   "provider": {{ .opencodeProvider | quote }},
-  // Prompt-cache lifetime for the build agent's model, per provider; other models keep the
-  // provider default (5 minutes on Anthropic). Main sessions often pause 5 to 60 minutes, and a
-  // 1-hour cache saves resending the conversation after those pauses; subagents rarely pause that
-  // long, so the higher 1-hour write price makes them cost more. Subagents mapped to the same model
-  // (acceptance, reviewer) share its lifetime, since OpenCode sets it per model, not per agent.
-  "buildCacheTtl": { "anthropic": "1h" },
+  // Prompt-cache lifetime by "provider/model" glob; other models keep the provider default (5 minutes
+  // on Anthropic). Cover the models main sessions run on, including ones a repository or the model
+  // picker selects instead of the build mapping: those sessions often pause 5 to 60 minutes, and a
+  // 1-hour cache saves resending the conversation. Subagents rarely pause that long, so the higher
+  // 1-hour write price makes them cost more; ones on a matching model (acceptance, reviewer) still
+  // get it, since OpenCode sets it per model, not per agent.
+  "cacheTtl": { "anthropic/claude-opus-*": "1h" },
   "providers": {
     "anthropic": {
       "build": "anthropic/claude-opus-5-6#high",
