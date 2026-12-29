@@ -58,8 +58,10 @@ Inspect enough current code and documentation to trace affected flows, constrain
 migrations, generated artifacts, and durable tests. Derive architecture from repository evidence and
 settled decisions, not from plan templates. For each new mechanism (interface member, result type,
 collection, or flow path), name the existing code that handles the same kind of behavior and extend
-it, or record with the slice why it cannot hold the case. If evidence contradicts a settled
-decision, report the conflict and resolve it in the interview; do not silently narrow the outcome.
+it, or record with the slice why it cannot hold the case. For each new stored value, endpoint, or
+background process, name the requirement that fails without it (user need, security, data safety, or
+operations); if none does, leave it out. If evidence contradicts a settled decision, report the
+conflict and resolve it in the interview; do not silently narrow the outcome.
 
 Discovery ends with the open decisions: choices the request, settled answers, and evidence leave
 unsettled that the plan's human part would state (see Interview), plus the workspace choice when

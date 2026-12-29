@@ -2,15 +2,15 @@
 name: http-api-design
 description: >-
   Use when designing, adding, renaming, or reviewing routes of a backend HTTP API: choosing between
-  a resource and an action, URL shape, HTTP method, where an operation belongs, or whether it needs
-  a job. Triggers on "add an endpoint", "what should the route be", "design the API", "is this
-  RESTful", or a review that touches API routes.
+  a resource and an action, URL shape, HTTP method, where an operation belongs, whether it needs a
+  job, or what a response or status reveals to clients. Triggers on "add an endpoint", "what should
+  the route be", "design the API", "is this RESTful", or a review that touches API routes.
 ---
 
 # HTTP API design
 
 Rules and decision guidance for the route surface of a backend HTTP API: which things are resources,
-which operations are actions, and where each one lives.
+which operations are actions, where each one lives, and what clients can observe.
 
 ## Precedence
 
@@ -67,6 +67,22 @@ may follow it to pick a variant (`/catalog/{region}/products`); it is not an ite
 Use a colon instead of a slash for actions (`/{noun}/{id}:{verb}`) only when a case needs POST on an
 ID route or an action reached by GET. Then convert every action in that API, not just the new one.
 
+## What clients can observe
+
+An API exposes what the domain is, not how the server works.
+
+- Expose a fact when a client or its user can act on it or would ask about it.
+- Hide how and when the server gets, stores, caches, or refreshes data. The server obtains whatever
+  a resource needs; clients never trigger or track that work.
+- Test: if the server could change its implementation and a client would have to change too, the
+  contract leaks.
+- Expose the age of data when acting on old data could mislead the user.
+- Report a failure as its effect on the resource, not as the internal step that failed. When part of
+  a response is missing, say which part and why; never return it as if complete.
+- Waiting is observable: bound any wait on another system. An operation that needs longer is a job
+  (rule 7).
+- Work the user starts and follows is part of the domain: make it a job (rule 7).
+
 ## Deciding an operation
 
 1. List what the server keeps that clients read or change; those are the nouns.
@@ -95,6 +111,6 @@ Examples (illustrative; the domain varies):
 
 Settle these per case with the user; do not standardize them here:
 
-- Payload contents, beyond rule 5's target.
+- Payload contents, beyond rule 5's target and what clients can observe.
 - Security and product tradeoffs, such as whether an action may reuse a stored secret against a
   target the payload changes.
