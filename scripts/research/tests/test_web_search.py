@@ -6,9 +6,11 @@ import subprocess
 import unittest
 import uuid
 from unittest import mock
+from urllib.parse import parse_qs, urlparse
 
 from _repo import repo_with
 from click.testing import CliRunner
+from research._cache import _InMemoryCache
 from research._fetch import FetchError
 from research._parallel import ParallelError
 from research.cli import cli
@@ -23,6 +25,10 @@ class _Session(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": f"test-{uuid.uuid4()}"})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # The real cache is shared with the user's research sessions.
+        cache = mock.patch("research._cache._cache_singleton", _InMemoryCache())
+        cache.start()
+        self.addCleanup(cache.stop)
 
     def invoke(self, *args: str) -> object:
         return CliRunner().invoke(cli, list(args))
@@ -550,6 +556,155 @@ class RedditThreadTest(_Session):
         self.assertEqual(result.exit_code, 1, result.output)
         self.assertIn("record the page as unreachable", result.output)
         self.assertNotIn("Log in.", result.output)
+
+
+class XPostTest(_Session):
+    """X posts come from FxTwitter, else from vxTwitter; X shows logged-out clients no text.
+
+    These cover only what happens when a service fails. How each service's replies are read is not
+    covered, because a stand-in would only repeat this code's assumptions about them.
+    """
+
+    def fetch(self, fx: _Response, vx: _Response | None = None, remote: object = None) -> tuple:
+        def http_get(request_url: str, **_kwargs: object) -> _Response:
+            response = fx if "fxtwitter" in request_url else vx
+            self.assertIsNotNone(response, f"unexpected request: {request_url}")
+            return response
+
+        url = f"https://x.com/acme/status/{uuid.uuid4().int % 10**19}?s=20"
+        with (
+            mock.patch("research._fetch._http_get", side_effect=http_get),
+            mock.patch("research._parallel.extract", side_effect=remote) as extract,
+        ):
+            result = self.invoke("web", "fetch", "--", url)
+        return result, extract
+
+    def test_post_fxtwitter_does_not_serve_is_read_from_vxtwitter(self) -> None:
+        answers = {
+            "404": _Response(404, '{"code": 404, "status": null}', "application/json"),
+            "tombstone": _Response(200, '{"status": {"type": "tombstone"}}', "application/json"),
+            "malformed": _Response(200, '{"status": "ok"}', "application/json"),
+        }
+        body = {
+            "tweetID": "1",
+            "tweetURL": "https://twitter.com/acme/status/1",
+            "text": "Still here",
+            "user_name": "Acme",
+            "user_screen_name": "acme",
+            "date_epoch": 1798040997,
+        }
+        for name, answer in answers.items():
+            with self.subTest(name):
+                vx = _Response(200, json.dumps(body), "application/json")
+                result, extract = self.fetch(answer, vx)
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertIn("Still here", result.output)
+                extract.assert_not_called()
+
+    def test_post_no_source_serves_is_unreachable(self) -> None:
+        result, _ = self.fetch(
+            _Response(404, '{"code": 404, "status": null}', "application/json"),
+            _Response(200, "<html><title>vxTwitter</title>Failed to scan your link!</html>"),
+            ParallelError("fetch failed: not found (HTTP 404)", page_missing=True),
+        )
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("record the page as unreachable", result.output)
+        self.assertNotIn("does not exist", result.output)
+        self.assertNotIn("found nothing", result.output)
+        self.assertIn("budget restored to 0/", result.output)
+
+
+class ArenaLeaderboardTest(_Session):
+    """Arena rankings come from Arena's published dataset; its pages extract as menus only.
+
+    Which table each page shows is not covered: only arena.ai can confirm it, and it blocks
+    automated clients.
+    """
+
+    def fetch(
+        self,
+        path: str,
+        tables: dict[tuple[str, str], int],
+        status: int = 200,
+        served: int | None = None,
+        **fields: object,
+    ) -> object:
+        """Fetch a leaderboard page while the dataset holds `tables`, sized by (config, category).
+
+        Each model is named after its table and rank. The dataset stops after `served` rows, and
+        `fields` replace the values of every row.
+        """
+
+        def http_get(request_url: str, **_kwargs: object) -> _Response:
+            parsed = urlparse(request_url)
+            if parsed.hostname == "arena.ai":
+                return _Response(
+                    200, f"<html><body><p>{'Arena page text. ' * 80}</p></body></html>"
+                )
+            query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+            category = query["where"].rpartition("=")[2].strip("'")
+            total = tables.get((query["config"], category), 0)
+            start = int(query.get("offset", 0))
+            end = min(start + int(query["length"]), total if served is None else served)
+            ranks = range(start + 1, end + 1)
+            rows = [
+                {
+                    "model_name": f"{query['config']}-{category}-{rank}",
+                    "organization": "acme",
+                    "license": "MIT",
+                    "rating": 1500.4 - rank,
+                    "rating_lower": 1490.4 - rank,
+                    "rating_upper": 1510.4 - rank,
+                    "vote_count": 1234.0,
+                    "rank": rank,
+                    "leaderboard_publish_date": "2026-12-28",
+                    **fields,
+                }
+                for rank in ranks
+            ]
+            body = {"rows": [{"row": row} for row in rows], "num_rows_total": total}
+            return _Response(status, json.dumps(body), "application/json")
+
+        url = f"https://arena.ai/leaderboard/{path}"
+        with (
+            mock.patch("research._fetch._http_get", side_effect=http_get),
+            mock.patch("research._fetch.time.sleep"),
+            mock.patch("research._cache._cache_singleton", _InMemoryCache()),
+        ):
+            result = self.invoke("web", "fetch", "--max-chars", "100000", "--", url)
+        self.assertEqual(result.exit_code, 0, result.output)
+        return result
+
+    def test_every_model_of_a_long_ranking_is_listed(self) -> None:
+        table = ("text_style_control", "creative_writing")
+        output = self.fetch("chat/text/creative-writing", {table: 230}).output
+        for rank in (1, 101, 230):
+            self.assertIn(f"| {rank} | text_style_control-creative_writing-{rank} |", output)
+
+    def test_tracking_parameter_does_not_hide_the_ranking(self) -> None:
+        output = self.fetch("code/webdev?utm_source=x&trk=y", {("webdev", "overall"): 1}).output
+        self.assertIn("| 1 | webdev-overall-1 |", output)
+
+    def test_page_without_a_published_table_is_read_itself(self) -> None:
+        tables = {("webdev", "overall"): 1}
+        for path in (
+            "code/webdev/fullstack",
+            "code/webdev/models/acme-1",
+            "code/webdev?rankBy=labs",
+            "methodology",
+        ):
+            with self.subTest(path):
+                self.assertIn("Arena page text.", self.fetch(path, tables).output)
+
+    def test_dataset_failure_reads_the_page_itself(self) -> None:
+        for name, failure in {
+            "error": {"status": 503},
+            "incomplete": {"served": 100},
+            "missing score": {"rating": None},
+        }.items():
+            with self.subTest(name):
+                output = self.fetch("code/webdev", {("webdev", "overall"): 230}, **failure).output
+                self.assertIn("Arena page text.", output)
 
 
 if __name__ == "__main__":

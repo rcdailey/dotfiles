@@ -446,8 +446,8 @@ def fetch_cmd(
                 markdown = extract(e.extract_url or url)
             except ParallelError as remote:
                 budget_refund(cache, base_url)
-                # Behind a bot challenge, Parallel's "not found" can mean it was refused too.
-                missing = remote.page_missing and not e.challenged
+                # When the site refused this client, Parallel's "not found" can be a refusal too.
+                missing = remote.page_missing and not e.refused
                 advice = (
                     missing_advice(url)
                     if missing

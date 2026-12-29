@@ -167,7 +167,8 @@ def _table_rows(table: lxml_html.HtmlElement) -> list[list[str]]:
     return [[row.get(column, "") for column in sorted(starts)] for row in rows]
 
 
-def _markdown_table(rows: list[list[str]]) -> str:
+def markdown_table(rows: list[list[str]]) -> str:
+    """Render rows, the first being the header, and skip rows whose cells are all empty."""
     lines = [
         f"| {' | '.join(text.replace('|', r'\|') for text in row)} |" for row in rows if any(row)
     ]
@@ -233,7 +234,7 @@ def _extract(html_text: str) -> str | None:
     kept = Counter(markdown or "")
     markdown = (markdown or "").translate({ord(mark): None for _, mark, _ in marked_tables})
     lost = [
-        _markdown_table(_table_rows(copied))
+        markdown_table(_table_rows(copied))
         for copied, mark, marked in marked_tables
         if kept[mark] * 2 < marked
     ]
@@ -253,8 +254,9 @@ _ERROR_BODY_CHARS = 200
 class FetchError(Exception):
     """HTTP fetch or content extraction failed.
 
-    `status` is set for HTTP error responses; `challenged` marks a fetch that ended on a
-    bot-challenge page, where another crawler's "not found" is not evidence the page is missing.
+    `status` is set for HTTP error responses; `refused` marks a site that turns clients like this
+    one away (a bot check, X's login wall), where another crawler's "not found" is not evidence
+    the page is missing.
     `extract_url`, when set, is the page a remote extractor should read in place of the requested
     URL, for sites whose requested host refuses every client but a full browser render.
     """
@@ -263,12 +265,12 @@ class FetchError(Exception):
         self,
         message: str,
         status: int | None = None,
-        challenged: bool = False,
+        refused: bool = False,
         extract_url: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
-        self.challenged = challenged
+        self.refused = refused
         self.extract_url = extract_url
 
     @property
@@ -393,7 +395,7 @@ def fetch_response(url: str, *, as_browser: bool = True) -> object:
                 raise FetchError(
                     _http_error(response),
                     response.status_code,
-                    challenged=_is_html_challenge(response),
+                    refused=_is_html_challenge(response),
                 )
             return response
         except Timeout as e:
@@ -425,13 +427,19 @@ def fetch_markdown(url: str) -> str:
     headless browser.
     """
     # Imported here because the site handlers build on this module's fetch primitives.
+    from research._arena import arena_table, fetch_arena_table
     from research._reddit import fetch_thread, reddit_thread
     from research._stackexchange import fetch_post, stackexchange_post
+    from research._x import fetch_x_post, x_post
 
     if thread := reddit_thread(url):
         return fetch_thread(*thread)
     if post := stackexchange_post(url):
         return fetch_post(*post)
+    if post_id := x_post(url):
+        return fetch_x_post(post_id)
+    if (table := arena_table(url)) and (ranking := fetch_arena_table(*table)):
+        return ranking
 
     try:
         response = fetch_response(url)
@@ -469,13 +477,13 @@ def _render(url: str, reason: str, *, challenged: bool) -> str:
     try:
         html = fetch_with_browser(url)
     except Exception as e:
-        raise FetchError(f"browser fallback failed: {e}", challenged=challenged) from e
+        raise FetchError(f"browser fallback failed: {e}", refused=challenged) from e
     markdown = _extract(html) or ""
     # A challenge page too large for the check on its source still shows little text.
     if _is_challenge_page(html) or (
         len(markdown) < _THIN_CHARS and _has_challenge_marker(markdown)
     ):
-        raise FetchError("browser fallback failed: challenge page", challenged=True)
+        raise FetchError("browser fallback failed: challenge page", refused=True)
     if not markdown:
         raise FetchError("browser fallback failed: no content extracted")
     return markdown
