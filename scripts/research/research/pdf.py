@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 
@@ -9,12 +10,15 @@ import click
 
 from research._budget import budget_cache_hit, budget_refund, budget_reserve
 from research._cache import cache_url, get_cache, read_cached_content, write_cached_content
+from research._missing import missing_advice
 from research._render import DEFAULT_MAX_CHARS, apply_find, truncate_output
 from research._source_ledger import record_source
 
 # Cache entries written before pdf2md selected physical pages may hold
 # only the first 20000-char chunk; refetch those.
 _PDF2MD_NEXT_PAGE = "[use --page 2 for next page]"
+# How pdf2md reports a download the server answered with "not found" or "gone".
+_MISSING_RE = re.compile(r"download failed: HTTP Error (?:404|410)\b")
 
 
 @click.command()
@@ -71,6 +75,8 @@ def _do_pdf(
         if result.returncode != 0:
             budget_refund(cache, base_url)
             err = result.stderr.strip() or f"pdf2md exited {result.returncode}"
+            if _MISSING_RE.search(err):
+                err = f"{err}; {missing_advice(url)}"
             click.echo(f"error: pdf failed: {err}", err=True)
             sys.exit(1)
 

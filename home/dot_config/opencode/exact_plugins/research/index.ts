@@ -245,8 +245,8 @@ const GITHUB_TOOLS: Record<string, GitHubTool> = {
   },
   rg: {
     description:
-      "Search file contents with ripgrep. Downloads every file under `path`, so pass it for " +
-      "large repositories.",
+      "Search file contents with ripgrep. Downloads the files that `path`, `glob`, and `type` " +
+      "select, so narrow them for large repositories. Skips images, audio, and video.",
     arguments: ["repo", "pattern"],
     required: ["repo", "pattern"],
     properties: {

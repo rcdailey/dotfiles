@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import unittest
 import uuid
 from unittest import mock
@@ -165,18 +166,24 @@ class _Response:
 
 
 _CHALLENGE_HTML = "<html><title>Making sure you're not a bot!</title><body>Anubis</body></html>"
+_SHELL_HTML = (
+    "<html><title>Board</title><body><p>This website requires JavaScript.</p>"
+    "<script src='app.js'></script></body></html>"
+)
 
 
 class LocalFetchTest(_Session):
     """Fetch outcomes decided by the local client, with Parallel Extract as the last resort."""
 
-    def fetch(self, url: str, responses: object, remote: object = None) -> tuple:
+    def fetch(
+        self, url: str, responses: object, remote: object = None, rendered: str = _CHALLENGE_HTML
+    ) -> tuple:
         def http_get(_url: str, **kwargs: object) -> _Response:
             return responses(browser="impersonate" in kwargs)
 
         with (
             mock.patch("research._fetch._http_get", side_effect=http_get),
-            mock.patch("research._fetch.fetch_with_browser", return_value=_CHALLENGE_HTML),
+            mock.patch("research._fetch.fetch_with_browser", return_value=rendered),
             mock.patch("research._parallel.extract", side_effect=remote) as extract,
         ):
             result = self.invoke("web", "fetch", "--", url)
@@ -229,6 +236,163 @@ class LocalFetchTest(_Session):
                 self.assertEqual(result.exit_code, 1)
                 self.assertIn("record the page as unreachable", result.output)
                 self.assertNotIn("does not exist", result.output)
+
+    def test_page_that_needs_javascript_is_rendered(self) -> None:
+        result, extract = self.fetch(
+            f"https://board.example/{uuid.uuid4()}",
+            lambda browser: _Response(200, _SHELL_HTML),
+            rendered="<html><body><p>The leading model scored 91 points.</p></body></html>",
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("The leading model scored 91 points.", result.output)
+        extract.assert_not_called()
+
+    def test_page_that_cannot_be_rendered_is_unreachable_not_content(self) -> None:
+        walls = {
+            "bot check": _CHALLENGE_HTML,
+            # Too large for the check on the page source, so only its visible text gives it away.
+            "bot check in a large page": "<html><title>board.example</title><body><p>Performing "
+            f"security verification</p><script>{'x' * 60_000}</script></body></html>",
+            "nothing": "<html><body></body></html>",
+        }
+        for static in (_SHELL_HTML, _CHALLENGE_HTML):
+            for name, rendered in walls.items():
+                with self.subTest(name, static=static):
+                    result, _ = self.fetch(
+                        f"https://board.example/{uuid.uuid4()}",
+                        lambda browser, static=static: _Response(200, static),
+                        ParallelError("fetch failed: blocked"),
+                        rendered,
+                    )
+                    self.assertEqual(result.exit_code, 1, result.output)
+                    self.assertIn("record the page as unreachable", result.output)
+                    self.assertIn("budget restored to 0/", result.output)
+
+    def fetch_article(self, table: str, prose: str = "") -> str:
+        """Fetch an article whose table sits in a <b>, where text extraction drops it."""
+        filler = "".join(f"<p>Paragraph {n} explains how usage is billed.</p>" for n in range(20))
+        page = (
+            f"<html><body><article><h1>Pricing</h1><b>{table}</b><p>{prose}</p>{filler}"
+            "</article></body></html>"
+        )
+        result, _ = self.fetch(
+            f"https://api.example/{uuid.uuid4()}", lambda browser: _Response(200, page)
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Paragraph 19 explains", result.output)
+        return result.output
+
+    def test_tables_lost_in_extraction_are_restored_with_aligned_columns(self) -> None:
+        output = self.fetch_article(
+            '<table><thead><tr><th rowspan="3">MODEL</th><th>flash</th><th>pro</th></tr></thead>'
+            '<tbody><tr><td>CONTEXT</td><td colspan="2">1M</td></tr>'
+            '<tr><td rowspan="0">PRICE</td><td>$0.15 in</td><td rowspan="2">$0.60 in</td></tr>'
+            "<tr><td>$0.30 out</td></tr><tr><td>$0.05 hit</td><td>$0.10 hit</td></tr>"
+            "</tbody></table>"
+        )
+        for row in (
+            "| MODEL | flash | pro |",
+            "| CONTEXT | 1M | 1M |",
+            "| PRICE | $0.15 in | $0.60 in |",
+            "| PRICE | $0.30 out | $0.60 in |",
+            "| PRICE | $0.05 hit | $0.10 hit |",
+        ):
+            self.assertEqual(output.count(row), 1, output)
+
+    def test_lost_table_is_restored_when_prose_mentions_its_values(self) -> None:
+        output = self.fetch_article(
+            "<table><tr><td>flash</td><td>$1</td><td>$2</td></tr>"
+            "<tr><td>pro</td><td>$3</td><td>$14</td></tr></table>",
+            "Use flash or pro. Plans start at $1 for 2 seats, or $3 for 14 seats.",
+        )
+        self.assertIn("| pro | $3 | $14 |", output)
+
+    def test_lost_table_is_restored_with_the_table_nested_in_it(self) -> None:
+        output = self.fetch_article(
+            "<table><tr><td>Plan</td><td>Regions</td></tr><tr><td>Enterprise</td><td>"
+            "<table><tr><td>Frankfurt</td><td>Tokyo</td></tr></table></td></tr></table>"
+        )
+        self.assertIn("| Plan | Regions |", output)
+        self.assertIn("| Enterprise |", output)
+        self.assertEqual(output.count("| Frankfurt | Tokyo |"), 1, output)
+
+    def test_code_view_whose_text_is_dropped_is_restored(self) -> None:
+        lines = "".join(
+            f'<tr><td data-line="{n}"></td><td><span>Clause {n}</span> binds the Licensee.</td></tr>'
+            for n in range(5)
+        )
+        output = self.fetch_article(f"<table>{lines}</table>")
+        self.assertIn("Clause 4 binds the Licensee.", output)
+
+    def test_wide_cell_does_not_push_later_rows_out_of_the_output(self) -> None:
+        note = "Prices exclude taxes and apply to every region."
+        output = self.fetch_article(
+            f'<table><tr><td>alpha</td><td>one</td></tr><tr><td colspan="1000">{note}</td></tr>'
+            "<tr><td>beta</td><td>two</td></tr></table>"
+        )
+        self.assertIn("| beta | two |", output)
+
+    def test_lists_inside_table_cells_stay_in_the_table(self) -> None:
+        prose = "<p>Each key works while the menu has focus, in every browser.</p>" * 10
+        table = (
+            "<table><tr><th>Key</th><th>Function</th></tr>"
+            "<tr><td>Escape</td><td><ul><li>Closes submenu.</li><li>Moves focus.</li></ul></td></tr>"
+            "<tr><td>Home</td><td>Moves to the first item.</td></tr></table>"
+        )
+        page = f"<html><body><article>{prose}{table}{prose}</article></body></html>"
+        result, _ = self.fetch(
+            f"https://keys.example/{uuid.uuid4()}", lambda browser: _Response(200, page)
+        )
+        self.assertRegex(result.output, r"\| Escape \|\s+Closes submenu\.\s+Moves focus\.\s+\|")
+        self.assertNotIn("tables missing", result.output)
+
+    def test_table_already_in_the_text_is_not_repeated(self) -> None:
+        rows = "".join(
+            f"<tr><td>Fluid {n}<sup><a href='#n{n}'>[{n}]</a></sup></td><td>H<sub>2</sub>O</td>"
+            f"<td><b>A</b>pple</td><td>✓</td></tr>"
+            for n in range(10)
+        )
+        prose = "<p>Each fluid was measured at room temperature by two laboratories.</p>" * 10
+        page = f"<html><body><article>{prose}<table>{rows}</table>{prose}</article></body></html>"
+        result, _ = self.fetch(
+            f"https://lab.example/{uuid.uuid4()}", lambda browser: _Response(200, page)
+        )
+        self.assertEqual(result.output.count("Fluid 7"), 1, result.output)
+        self.assertNotIn("tables missing", result.output)
+
+    def test_rare_characters_in_the_page_are_kept(self) -> None:
+        table = "<table><tr><td>Block</td><td>Extension B</td></tr></table>"
+        output = self.fetch_article(table, "It starts with &#x20000; and then \U00020001.")
+        self.assertIn("It starts with \U00020000 and then \U00020001.", output)
+
+    def test_table_without_cells_does_not_break_the_page(self) -> None:
+        self.fetch_article("<table><caption>Regional overview</caption><tbody></tbody></table>")
+
+    def test_missing_search_result_is_reported_as_out_of_date(self) -> None:
+        url = f"https://blog.example/{uuid.uuid4()}"
+        found = [_result(url, "An excerpt.")]
+        with mock.patch("research._parallel.search", return_value=found):
+            self.invoke("web", "search", "--", f"query {uuid.uuid4()}")
+        gone = _Response(404, "<html><title>Not Found</title></html>")
+        cases = {f"{url}/": True, f"https://blog.example/{uuid.uuid4()}": False}
+        for missing, from_search in cases.items():
+            with self.subTest(from_search=from_search):
+                result, _ = self.fetch(missing, lambda browser: gone)
+                self.assertEqual(result.exit_code, 1)
+                self.assertEqual("search result is out of date" in result.output, from_search)
+                self.assertEqual("Do not guess" in result.output, not from_search)
+
+    def test_missing_pdf_search_result_is_reported_as_out_of_date(self) -> None:
+        url = f"https://papers.example/{uuid.uuid4()}.pdf"
+        with mock.patch("research._parallel.search", return_value=[_result(url, "An excerpt.")]):
+            self.invoke("web", "search", "--", f"query {uuid.uuid4()}")
+        gone = subprocess.CompletedProcess(
+            [], 1, "", "error: download failed: HTTP Error 404: Not Found"
+        )
+        with mock.patch("research.pdf.subprocess.run", return_value=gone):
+            result = self.invoke("web", "fetch", "--", url)
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("search result is out of date", result.output)
 
     def test_raw_wiki_url_is_read_as_a_web_page(self) -> None:
         url = f"https://raw.githubusercontent.com/wiki/acme/widget/{uuid.uuid4()}.md"

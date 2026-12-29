@@ -49,7 +49,7 @@ _MAX_RESTARTS = 4
 _MAX_REPEATED_BYTES = 1_000_000
 
 _LISTING_ADVICE = "the repository is too large or the connection too slow; retry once"
-_FILES_ADVICE = "narrow the search to specific directories with --path, or read single files"
+_FILES_ADVICE = "narrow the search with --path, --glob, or --type, or read single files"
 
 
 class _SlowConnectionError(Exception):
@@ -60,6 +60,16 @@ class _Object(NamedTuple):
     id: str
     type: str
     content: bytes
+
+
+class _Entry(NamedTuple):
+    mode: str
+    type: str
+    id: str
+
+    @property
+    def is_file(self) -> bool:
+        return self.type == "blob" and self.mode != "120000"  # the mode of a symlink
 
 
 def _git(repo_dir: Path, *args: str, stdin: bytes = b"") -> subprocess.CompletedProcess[bytes]:
@@ -421,13 +431,28 @@ def current_head(repo_dir: Path) -> str:
     return _resolve_one(repo_dir, "HEAD") or "HEAD"
 
 
-def list_paths(repo_dir: Path, sha: str) -> list[str]:
-    """Return every file and directory path in a commit."""
-    result = _git(repo_dir, "ls-tree", "-r", "-t", "-z", "--name-only", sha)
+def _list_entries(repo_dir: Path, sha: str) -> dict[str, _Entry]:
+    """Return every file and directory in a commit by path."""
+    result = _git(repo_dir, "ls-tree", "-r", "-t", "-z", sha)
     if result.returncode != 0:
         click.echo(f"error: git ls-tree failed: {_message(result)}", err=True)
         sys.exit(1)
-    return [os.fsdecode(path) for path in result.stdout.split(b"\0") if path]
+    entries: dict[str, _Entry] = {}
+    for line in result.stdout.split(b"\0"):
+        if line:
+            entry, _, path = line.partition(b"\t")
+            entries[os.fsdecode(path)] = _Entry(*entry.decode().split(" "))
+    return entries
+
+
+def list_paths(repo_dir: Path, sha: str) -> list[str]:
+    """Return every file and directory path in a commit."""
+    return list(_list_entries(repo_dir, sha))
+
+
+def list_files(repo_dir: Path, sha: str) -> list[str]:
+    """Return every regular file path in a commit, leaving out symlinks and submodules."""
+    return [path for path, entry in _list_entries(repo_dir, sha).items() if entry.is_file]
 
 
 def _parse_object(output: bytes) -> _Object | None:
@@ -487,60 +512,62 @@ def resolve_path(repo_dir: Path, sha: str, path: str) -> str | None:
     return None
 
 
-def _stored_bytes(repo_dir: Path, object_ids: list[str]) -> int:
-    """Return the compressed size of objects the clone holds."""
-    sizes = _git(
+def _stored_sizes(repo_dir: Path, object_ids: set[str]) -> dict[str, int]:
+    """Return the compressed size of each of the objects that the clone holds."""
+    result = _git(
         repo_dir,
         "cat-file",
-        "--batch-check=%(objectsize:disk)",
+        "--batch-check=%(objectname) %(objectsize:disk)",
         stdin="".join(f"{object_id}\n" for object_id in object_ids).encode(),
     )
-    if sizes.returncode != 0:
-        click.echo(f"error: git cat-file failed: {_message(sizes)}", err=True)
+    if result.returncode != 0:
+        click.echo(f"error: git cat-file failed: {_message(result)}", err=True)
         sys.exit(1)
-    return sum(int(size) for size in sizes.stdout.split())
+    answers = (line.split(" ") for line in result.stdout.decode().splitlines())
+    return {object_id: int(size) for object_id, size in answers if size != "missing"}
 
 
-def _fetch_missing_files(repo_dir: Path, sha: str, paths: list[str]) -> None:
-    """Download, in one request, the contents under ``paths`` that the clone does not hold yet.
+def _covering_objects(
+    repo_dir: Path, sha: str, entries: dict[str, _Entry], files: list[str]
+) -> set[str]:
+    """Return the fewest objects that contain ``files`` and no other regular file."""
+    unselected = {path for path, entry in entries.items() if entry.is_file}.difference(files)
+    # Directories that cannot be requested whole; "" is the repository root.
+    partial = {parent for path in unselected for parent in _parents(path)}
+    covering = set()
+    for file in files:
+        whole = [parent for parent in _parents(file) if parent not in partial]
+        covering.add(whole[-1] if whole else file)
+    if "" in covering:
+        return {_git(repo_dir, "rev-parse", f"{sha}^{{tree}}").stdout.decode().strip()}
+    return {entries[path].id for path in covering}
 
-    Requests a directory as one object when most of its files are missing, because GitHub takes
+
+def _parents(path: str) -> list[str]:
+    """Return the directories containing a path, innermost first, ending with the root as ""."""
+    parents = []
+    while path:
+        path = posixpath.dirname(path)
+        parents.append(path)
+    return parents
+
+
+def _fetch_missing_files(repo_dir: Path, sha: str, files: list[str]) -> None:
+    """Download, in one request, the contents of ``files`` that the clone does not hold yet.
+
+    Requests whole directories where possible when most files are missing, because GitHub takes
     about twice as long to answer for thousands of individually listed files. That downloads the
     files already held again, so above ``_MAX_REPEATED_BYTES`` of them, and when few files are
     missing, only the missing files are requested.
     """
-    root = f"{sha}^{{tree}}"
-    wanted: list[str] = []
-    for path in paths:
-        listing = _git(
-            repo_dir,
-            "--literal-pathspecs",
-            "rev-list",
-            "--objects",
-            "--missing=print",
-            "--filter=object:type=blob",
-            root,
-            "--",
-            path,
-        )
-        if listing.returncode != 0:
-            click.echo(f"error: git rev-list failed: {_message(listing)}", err=True)
-            sys.exit(1)
-        # Not splitlines(), which also splits at control characters that file names may contain.
-        lines = listing.stdout.decode(errors="replace").rstrip("\n").split("\n")
-        missing = [line[1:] for line in lines if line.startswith("?")]
-        # Held files are listed as "<id> <path>"; the root directory has an empty path.
-        held = [line.split(" ")[0] for line in lines if line[0] != "?" and line[-1] != " "]
-        if len(missing) <= len(held) or _stored_bytes(repo_dir, held) > _MAX_REPEATED_BYTES:
-            wanted.extend(missing)
-            continue
-        directory = _git(repo_dir, "rev-parse", root if path == "." else f"{sha}:{path}")
-        if directory.returncode != 0:
-            click.echo(f"error: git rev-parse failed: {_message(directory)}", err=True)
-            sys.exit(1)
-        wanted.append(directory.stdout.decode().strip())
+    entries = _list_entries(repo_dir, sha)
+    selected = {entries[file].id for file in files}
+    held = _stored_sizes(repo_dir, selected)
+    wanted = selected - held.keys()
     if not wanted:
         return
+    if len(wanted) > len(held) and sum(held.values()) <= _MAX_REPEATED_BYTES:
+        wanted = _covering_objects(repo_dir, sha, entries, files)
     # refetch makes git request file contents although it already holds the directory listing. The
     # filter excludes nothing (GitHub rejects files over 100 MB) but must stay: with --no-filter, git
     # does not mark the contents as available from the server, and later fetches write second copies
@@ -573,8 +600,8 @@ def _remove_stale_snapshots(snapshots: Path, current: Path) -> None:
             shutil.rmtree(snapshot, ignore_errors=True)
 
 
-def checkout_paths(repo_dir: Path, sha: str, paths: list[str]) -> Path:
-    """Return a directory holding at least ``paths`` (from ``resolve_path``) at a commit.
+def checkout_files(repo_dir: Path, sha: str, paths: list[str]) -> Path:
+    """Return a directory holding at least the files ``paths`` (from ``list_files``) at a commit.
 
     Each commit has its own directory that only gains files, so a refresh or a parallel call never
     changes files another call is searching.
@@ -587,29 +614,30 @@ def checkout_paths(repo_dir: Path, sha: str, paths: list[str]) -> Path:
         files.mkdir(parents=True, exist_ok=True)
         os.utime(snapshot)
         _remove_stale_snapshots(snapshots, snapshot)
-        result = subprocess.run(
-            [
-                "git",
-                "--literal-pathspecs",
-                f"--git-dir={repo_dir / '.git'}",
-                f"--work-tree={files}",
-                "checkout",
-                "-q",
-                sha,
-                "--",
-                *paths,
-            ],
-            cwd=files,
-            capture_output=True,
-            check=False,
-            env={
-                **os.environ,
-                "GIT_INDEX_FILE": str(snapshot / "index"),
-                "GIT_LFS_SKIP_SMUDGE": "1",
-                "GIT_NO_LAZY_FETCH": "1",
-            },
-        )
-    if result.returncode != 0:
-        click.echo(f"error: git checkout failed: {_message(result)}", err=True)
-        sys.exit(1)
+        # The index remembers which files are already written (read-tree -m keeps that, checkout-index
+        # -u records it), so later calls leave them alone. `git checkout` cannot replace the pair: it
+        # compares every listed file with every file in the commit, which is slow for thousands.
+        for command, stdin in (
+            (("read-tree", "-m", sha), b""),
+            (
+                ("checkout-index", "-q", "-u", "-f", "-z", "--stdin"),
+                b"".join(os.fsencode(path) + b"\0" for path in paths),
+            ),
+        ):
+            result = subprocess.run(
+                ["git", f"--git-dir={repo_dir / '.git'}", f"--work-tree={files}", *command],
+                cwd=files,
+                input=stdin,
+                capture_output=True,
+                check=False,
+                env={
+                    **os.environ,
+                    "GIT_INDEX_FILE": str(snapshot / "index"),
+                    "GIT_LFS_SKIP_SMUDGE": "1",
+                    "GIT_NO_LAZY_FETCH": "1",
+                },
+            )
+            if result.returncode != 0:
+                click.echo(f"error: git {command[0]} failed: {_message(result)}", err=True)
+                sys.exit(1)
     return files

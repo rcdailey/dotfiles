@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
+from collections import Counter
+from html import unescape
+from itertools import groupby
 
 import click
 import trafilatura
@@ -71,6 +75,10 @@ _CHALLENGE_BODY_MARKERS = (
 )
 _CHALLENGE_BODY_MAX_CHARS = 50_000
 
+# Pages that build their content with scripts extracted to 33-295 characters of menus, column
+# headers, or "requires JavaScript" notices. A real page this short only costs a browser render.
+_THIN_CHARS = 400
+
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 # Elements that markup itself hides from readers. Script-driven hiding (e.g. version switchers)
@@ -88,22 +96,150 @@ def _is_hidden(element: lxml_html.HtmlElement) -> bool:
     return any(hidden in style for hidden in _HIDDEN_STYLES)
 
 
+_TABLE_XPATH = (
+    "//table[not(ancestor::nav or ancestor::header or ancestor::footer or ancestor::aside)]"
+)
+# Both leave out tables nested in a table, which are handled as tables of their own. $depth is the
+# number of tables around the text of the cell's own table, counting that table.
+_ROW_XPATH = "./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"
+_TEXT_XPATH = (
+    ".//text()[count(ancestor::table) = $depth and not(ancestor::script or ancestor::style)]"
+)
+_LINE_BREAKING_TAGS = ("br", "p", "div")
+# Rare ideographs (CJK Extension B). Trafilatura removes characters that Python calls unprintable,
+# which rules out Unicode's private-use characters.
+_MARKS = range(0x20000, 0x2A6DE)
+
+
+def _flatten_lists_in_cells(tree: lxml_html.HtmlElement) -> None:
+    """Turn lists inside table cells into plain text, because trafilatura empties those cells."""
+    for element in tree.xpath("//*[self::td or self::th]//*[self::ul or self::ol or self::li]"):
+        element.text = f" {element.text or ''}"
+        element.tail = f" {element.tail or ''}"
+        element.drop_tag()
+
+
+def _copy_table(table: lxml_html.HtmlElement) -> lxml_html.HtmlElement:
+    """Copy a table out of its page, separating words that only a line break keeps apart."""
+    copied = copy.deepcopy(table)
+    for element in copied.iter(*_LINE_BREAKING_TAGS):
+        element.text = f" {element.text or ''}"
+        element.tail = f" {element.tail or ''}"
+    return copied
+
+
+def _cell_text(cell: lxml_html.HtmlElement) -> str:
+    """Return the text of a cell in a copied table."""
+    return " ".join("".join(cell.xpath(_TEXT_XPATH, depth=1)).split())
+
+
+def _span(cell: lxml_html.HtmlElement, attribute: str) -> int:
+    value = cell.get(attribute, "").strip()
+    return min(int(value), 1000) if value.isdecimal() else 1
+
+
+def _table_rows(table: lxml_html.HtmlElement) -> list[list[str]]:
+    """Return a table's text by row, repeating a cell in every row and column it spans.
+
+    Leaves out columns in which no cell starts, so a cell declared wider than the table does not
+    add columns to it.
+    """
+    rows: list[dict[int, str]] = []
+    starts: set[int] = set()
+    for _, section in groupby(table.xpath(_ROW_XPATH), key=lambda tr: tr.getparent()):
+        section_rows = list(section)
+        spanning: dict[int, tuple[str, int]] = {}  # column: text and the last row it covers
+        for index, tr in enumerate(section_rows):
+            row = {column: text for column, (text, last) in spanning.items() if index <= last}
+            column = 0
+            for cell in tr.iterchildren("td", "th"):
+                while column in row:
+                    column += 1
+                starts.add(column)
+                text = _cell_text(cell)
+                # A rowspan of 0 covers the rest of the section.
+                last = index + (_span(cell, "rowspan") or len(section_rows)) - 1
+                for _ in range(_span(cell, "colspan") or 1):
+                    row[column] = text
+                    spanning[column] = (text, last)
+                    column += 1
+            rows.append(row)
+    return [[row.get(column, "") for column in sorted(starts)] for row in rows]
+
+
+def _markdown_table(rows: list[list[str]]) -> str:
+    lines = [
+        f"| {' | '.join(text.replace('|', r'\|') for text in row)} |" for row in rows if any(row)
+    ]
+    return "\n".join([lines[0], "|" + "---|" * len(rows[0]), *lines[1:]])
+
+
+def _mark_cells(table: lxml_html.HtmlElement, mark: str) -> int:
+    """Put ``mark`` in each cell that has text and return how many were marked.
+
+    The mark goes into the cell's longest piece of text, because extraction can keep a cell but
+    drop its contents, or keep its contents but drop a footnote or button.
+    """
+    marked = 0
+    depth = table.xpath("count(ancestor-or-self::table)")
+    for tr in table.xpath(_ROW_XPATH):
+        for cell in tr.iterchildren("td", "th"):
+            text = max(
+                cell.xpath(_TEXT_XPATH, depth=depth), key=lambda t: len(t.strip()), default=""
+            )
+            if not text.strip():
+                continue
+            if text.is_tail:
+                text.getparent().tail = f"{mark}{text}"
+            else:
+                text.getparent().text = f"{mark}{text}"
+            marked += 1
+    return marked
+
+
 def _extract(html_text: str) -> str | None:
-    """Convert a page to markdown, excluding content its markup hides."""
+    """Convert a page to markdown, excluding content its markup hides.
+
+    Trafilatura drops some data tables, such as price lists, without a trace. Those are appended
+    after the text, since their position in it is unknown. Comparing texts cannot tell which tables
+    it dropped, because it reformats the cells it keeps and prose can repeat the values of a dropped
+    table, so each table's cells carry a mark through the extraction.
+    """
     try:
         tree = lxml_html.fromstring(html_text)
     except Exception:  # noqa: BLE001
         tree = None
+    marked_tables = []
     if tree is not None:
         for element in tree.xpath(_HIDDEN_XPATH):
             if _is_hidden(element) and element.getparent() is not None:
                 element.drop_tree()
-    return trafilatura.extract(
+        _flatten_lists_in_cells(tree)
+        # All tables are copied before any is marked, because a copy includes the tables nested in it.
+        tables = [(table, _copy_table(table)) for table in tree.xpath(_TABLE_XPATH)]
+        page_text = unescape(html_text)  # a page can write any character as an entity
+        unused = (mark for mark in map(chr, _MARKS) if mark not in page_text)
+        for (table, copied), mark in zip(tables, unused, strict=False):
+            if marked := _mark_cells(table, mark):
+                marked_tables.append((copied, mark, marked))
+    markdown = trafilatura.extract(
         tree if tree is not None else html_text,
         output_format="markdown",
         include_links=True,
         include_tables=True,
     )
+    if not marked_tables:
+        return markdown
+    kept = Counter(markdown or "")
+    markdown = (markdown or "").translate({ord(mark): None for _, mark, _ in marked_tables})
+    lost = [
+        _markdown_table(_table_rows(copied))
+        for copied, mark, marked in marked_tables
+        if kept[mark] * 2 < marked
+    ]
+    if lost:
+        markdown = "\n\n".join([markdown, "[tables missing from the text above]", *lost])
+    return markdown.strip()
 
 
 # Statuses that say the page does not exist. Other client errors (400 from an API that refuses
@@ -148,10 +284,17 @@ def _is_challenge_page(text: str) -> bool:
         title = match.group(1).lower()
         if any(marker in title for marker in _CHALLENGE_TITLE_MARKERS):
             return True
-    if len(text) > _CHALLENGE_BODY_MAX_CHARS:
-        return False
+    return len(text) <= _CHALLENGE_BODY_MAX_CHARS and _has_challenge_marker(text)
+
+
+def _has_challenge_marker(text: str) -> bool:
     lower = text.lower()
     return any(marker in lower for marker in _CHALLENGE_BODY_MARKERS)
+
+
+def _may_need_rendering(html_text: str, markdown: str) -> bool:
+    """Return True for a scripted page with so little text that scripts may supply the rest."""
+    return len(markdown) < _THIN_CHARS and "<script" in html_text.lower()
 
 
 def is_challenge_markdown(markdown: str) -> bool:
@@ -313,29 +456,26 @@ def fetch_markdown(url: str) -> str:
         return _pretty_json(response.text)
 
     if _is_challenge_page(response.text):
-        click.echo("[browser fallback: challenge page detected]", err=True)
-        try:
-            html = fetch_with_browser(url)
-        except Exception as e:
-            raise FetchError(f"browser fallback failed: {e}", challenged=True) from e
-        if _is_challenge_page(html):
-            raise FetchError("browser fallback failed: still a challenge page", challenged=True)
-        markdown = _extract(html)
-        if not markdown:
-            raise FetchError("browser fallback failed: no content extracted")
-        return markdown
-
+        return _render(url, "challenge page detected", challenged=True)
     markdown = _extract(response.text)
-    if markdown:
+    if markdown and not _may_need_rendering(response.text, markdown):
         return markdown
+    return _render(url, "little or no content in static HTML", challenged=False)
 
-    # trafilatura found nothing; page likely requires JS rendering.
-    click.echo("[browser fallback: no content extracted from static HTML]", err=True)
+
+def _render(url: str, reason: str, *, challenged: bool) -> str:
+    """Extract a page after a headless browser ran its scripts; raises FetchError on failure."""
+    click.echo(f"[browser fallback: {reason}]", err=True)
     try:
         html = fetch_with_browser(url)
     except Exception as e:
-        raise FetchError(f"no content extracted (browser fallback failed: {e})") from e
-    markdown = _extract(html)
+        raise FetchError(f"browser fallback failed: {e}", challenged=challenged) from e
+    markdown = _extract(html) or ""
+    # A challenge page too large for the check on its source still shows little text.
+    if _is_challenge_page(html) or (
+        len(markdown) < _THIN_CHARS and _has_challenge_marker(markdown)
+    ):
+        raise FetchError("browser fallback failed: challenge page", challenged=True)
     if not markdown:
-        raise FetchError("no content extracted (page may require JavaScript)")
+        raise FetchError("browser fallback failed: no content extracted")
     return markdown

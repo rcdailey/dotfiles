@@ -6,7 +6,6 @@ import contextlib
 import io
 import sys
 from collections.abc import Iterable
-from urllib.parse import urlparse
 
 import click
 
@@ -22,6 +21,7 @@ from research._cache import (
 )
 from research._fetch import FetchError, fetch_markdown
 from research._goals import record_seen
+from research._missing import missing_advice
 from research._mslearn import MsLearnError
 from research._parallel import CHARS_PER_RESULT, ParallelError
 from research._render import (
@@ -37,19 +37,6 @@ from research._search_results import format_search_results
 from research._source_ledger import is_visible, record_source, record_visible_sources
 
 DEFAULT_MAX_RESULTS = 10
-_PAGE_MISSING_ADVICE = (
-    "the URL does not exist. Do not guess another URL; discover it with a search restricted to "
-    "the site's domain."
-)
-# Site search pages (lore.kernel.org, for one) answer a query with no matches with HTTP 404.
-_QUERY_MISSING_ADVICE = (
-    "the server found nothing for this query; the page itself may exist. Record no matches for "
-    "these terms, or change the query."
-)
-
-
-def _missing_advice(url: str) -> str:
-    return _QUERY_MISSING_ADVICE if urlparse(url).query else _PAGE_MISSING_ADVICE
 
 
 def _is_mslearn_search(domains: tuple[str, ...], time_range: str | None) -> bool:
@@ -450,7 +437,7 @@ def fetch_cmd(
                 return
             if e.page_missing:
                 budget_refund(cache, base_url)
-                click.echo(f"error: fetch failed: {msg}; {_missing_advice(url)}", err=True)
+                click.echo(f"error: fetch failed: {msg}; {missing_advice(url)}", err=True)
                 sys.exit(1)
             click.echo(f"[local fetch failed: {msg}; trying Parallel Extract]", err=True)
             try:
@@ -462,7 +449,7 @@ def fetch_cmd(
                 # Behind a bot challenge, Parallel's "not found" can mean it was refused too.
                 missing = remote.page_missing and not e.challenged
                 advice = (
-                    _missing_advice(url)
+                    missing_advice(url)
                     if missing
                     else remote.advice or "record the page as unreachable"
                 )

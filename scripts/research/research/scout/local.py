@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import posixpath
 import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 
 import click
@@ -12,10 +15,11 @@ from research._render import DEFAULT_MAX_CHARS, truncate_output
 from research._source_ledger import record_visible_sources
 from research.scout import cli
 from research.scout._clone import (
-    checkout_paths,
+    checkout_files,
     current_head,
     ensure_ref,
     ensure_repo,
+    list_files,
     list_paths,
     read_file,
     resolve_path,
@@ -30,6 +34,21 @@ _TYPE_ALIASES: dict[str, str] = {
     "kt": "kotlin",
     "cs": "csharp",
 }
+
+# Files a text search cannot match but that can make up most of a repository's size. Listed here
+# because the `mimetypes` module also counts text files as media, such as .svg, and .ts as video.
+_IMAGE_SUFFIXES = (
+    ".apng .avif .bmp .cur .gif .heic .heif .icns .ico .jfif .jp2 .jpeg .jpg .jxl .png .psd .tga "
+    ".tif .tiff .webp"
+)
+_AUDIO_SUFFIXES = (
+    ".aac .ac3 .aif .aifc .aiff .amr .ape .au .caf .flac .m4a .m4b .mid .midi .mka .mp2 .mp3 .oga "
+    ".ogg .opus .wav .wma .wv"
+)
+_VIDEO_SUFFIXES = (
+    ".3g2 .3gp .asf .avi .f4v .flv .m2ts .m2v .m4v .mkv .mov .mp4 .mpeg .mpg .ogv .vob .webm .wmv"
+)
+_MEDIA_SUFFIXES = frozenset(f"{_IMAGE_SUFFIXES} {_AUDIO_SUFFIXES} {_VIDEO_SUFFIXES}".split())
 
 
 def _open_commit(owner: str, name: str, ref: str | None) -> tuple[Path, str]:
@@ -63,6 +82,87 @@ def _report_missing_paths(valid: list[str], missing: list[str]) -> None:
         return
     click.echo(f"error: search paths not found: {message}", err=True)
     sys.exit(1)
+
+
+def _split_alternatives(pattern: str, start: int) -> tuple[list[str], str] | None:
+    """Split the brace group opening at ``start`` at its own commas, not those of nested groups.
+
+    Returns the alternatives and the text after the group, or None if the group never closes.
+    """
+    alternatives = [""]
+    depth = 0
+    for index in range(start + 1, len(pattern)):
+        character = pattern[index]
+        if character == "}" and depth == 0:
+            return alternatives, pattern[index + 1 :]
+        if character == "," and depth == 0:
+            alternatives.append("")
+            continue
+        depth += {"{": 1, "}": -1}.get(character, 0)
+        alternatives[-1] += character
+    return None
+
+
+def _expand_braces(pattern: str) -> set[str]:
+    """Return the globs that ``{a,b}`` alternatives stand for; pathlib has no syntax for them.
+
+    Braces without alternatives stay as they are, since file names can contain them.
+    """
+    for start, character in enumerate(pattern):
+        if character != "{" or not (group := _split_alternatives(pattern, start)):
+            continue
+        alternatives, after = group
+        if len(alternatives) > 1:
+            return {
+                expanded
+                for alternative in alternatives
+                for expanded in _expand_braces(f"{pattern[:start]}{alternative}{after}")
+            }
+    return {pattern}
+
+
+def _is_under(path: str, directory: str) -> bool:
+    return directory in (".", path) or path.startswith(f"{directory}/")
+
+
+def _apply_filters(files: list[str], filters: list[str], search_paths: list[str]) -> list[str]:
+    """Return the files that ripgrep would search with ``filters``.
+
+    Runs ripgrep over empty files with the same names, so its own glob and type rules decide which
+    files to download.
+    """
+    with tempfile.TemporaryDirectory() as names:
+        for directory in {posixpath.dirname(file) for file in files}:
+            Path(names, directory).mkdir(parents=True, exist_ok=True)
+        for file in files:
+            Path(names, file).touch()
+        result = subprocess.run(
+            ["rg", "--files", "--null", "--hidden", "--no-ignore", *filters, "--", *search_paths],
+            capture_output=True,
+            cwd=names,
+            check=False,
+        )
+    if result.returncode > 1:
+        click.echo(f"error: search failed: {os.fsdecode(result.stderr).strip()}", err=True)
+        sys.exit(1)
+    return [posixpath.normpath(os.fsdecode(file)) for file in result.stdout.split(b"\0") if file]
+
+
+def _files_to_search(
+    repo_dir: Path, sha: str, search_paths: list[str], filters: list[str]
+) -> list[str]:
+    """Return the files a search covers, leaving out media files unless a path names one."""
+    files = [
+        file
+        for file in list_files(repo_dir, sha)
+        if any(_is_under(file, path) for path in search_paths)
+        and (file in search_paths or PurePosixPath(file).suffix.lower() not in _MEDIA_SUFFIXES)
+    ]
+    if not filters:
+        return files
+    present = [path for path in search_paths if any(_is_under(file, path) for file in files)]
+    # Runs even without files, so that ripgrep still rejects an invalid filter.
+    return _apply_filters(files, filters, present or ["."])
 
 
 @cli.command(name="rg")
@@ -102,12 +202,23 @@ def rg_cmd(
     ref: str | None,
     max_chars: int,
 ) -> None:
-    """Search a repo with ripgrep, downloading only the files under the search paths."""
+    """Search a repo with ripgrep, downloading only the files the paths and filters select."""
     owner, name = parse_repo(repo)
     repo_dir, sha = _open_commit(owner, name, ref)
     valid_paths, missing_paths = _partition_paths(repo_dir, sha, paths)
     _report_missing_paths(valid_paths, missing_paths)
-    search_paths = valid_paths or ["."]
+    filters = [
+        *(f"--type={_TYPE_ALIASES.get(ft, ft)}" for ft in filetypes),
+        *(f"--glob={g}" for g in globs),
+    ]
+    files = _files_to_search(repo_dir, sha, valid_paths or ["."], filters)
+    if not files:
+        click.echo("no matches")
+        return
+    # Ripgrep fails on a path that was not written because it holds no selected file.
+    search_paths = [
+        path for path in valid_paths or ["."] if any(_is_under(file, path) for file in files)
+    ]
     args = [
         "rg",
         "--line-number",
@@ -125,8 +236,7 @@ def rg_cmd(
         "--no-ignore",
         *(["--ignore-case"] if ignore_case else []),
         *(["--fixed-strings"] if fixed_strings else []),
-        *(f"--type={_TYPE_ALIASES.get(ft, ft)}" for ft in filetypes),
-        *(f"--glob={g}" for g in globs),
+        *filters,
         *(["-C", str(context)] if context > 0 else []),
         *(["-A", str(after_context)] if after_context > 0 else []),
         *(["-B", str(before_context)] if before_context > 0 else []),
@@ -139,8 +249,8 @@ def rg_cmd(
         "--",
         *search_paths,
     ]
-    files = checkout_paths(repo_dir, sha, search_paths)
-    result = subprocess.run(args, capture_output=True, text=True, cwd=files, check=False)
+    checkout = checkout_files(repo_dir, sha, files)
+    result = subprocess.run(args, capture_output=True, text=True, cwd=checkout, check=False)
 
     if result.returncode == 0:
         source = github_url(owner, name, "tree", sha)
@@ -175,9 +285,11 @@ def find_cmd(
     """Find files and directories by glob pattern, at any depth, without downloading contents."""
     owner, name = parse_repo(repo)
     repo_dir, sha = _open_commit(owner, name, ref)
-    anywhere = PurePosixPath("**") / pattern
+    anywhere = [PurePosixPath("**") / glob for glob in _expand_braces(pattern)]
     matches = sorted(
-        path for path in list_paths(repo_dir, sha) if PurePosixPath(path).full_match(anywhere)
+        path
+        for path in list_paths(repo_dir, sha)
+        if any(PurePosixPath(path).full_match(glob) for glob in anywhere)
     )
 
     if not matches:

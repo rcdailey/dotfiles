@@ -16,7 +16,8 @@ if TYPE_CHECKING:
     from diskcache import Cache
 
 _BASE_CACHE_DIR = Path("/tmp/.research-cache")
-_CONTENT_PREFIX = "content:"
+# Raise the version when extraction changes, so pages converted by earlier code are fetched again.
+_CONTENT_PREFIX = "content:v3:"
 _SEARCH_PREFIX = "search:"
 _CACHE_TTL = 24 * 3600
 

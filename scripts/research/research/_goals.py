@@ -85,13 +85,21 @@ def record_seen(rendered_search: str) -> None:
         cache.set(key, seen, expire=_EXPIRY_SECONDS)
 
 
+def _seen_results() -> list[str]:
+    key = _key("seen")
+    return list(get_cache().get(key, [])) if key else []
+
+
+def is_search_result(url: str) -> bool:
+    """Whether a search this session returned the page."""
+    return url_key(url) in {url_key(u) for u in _seen_results()}
+
+
 def unread_results() -> list[str]:
     """Search-result URLs shown this session that no tool has read, one per page."""
-    key = _key("seen")
-    seen = list(get_cache().get(key, [])) if key else []
     listed = {url_key(u) for u in get_sources()}
     unread = []
-    for url in seen:
+    for url in _seen_results():
         page = url_key(url)
         if page not in listed:
             listed.add(page)

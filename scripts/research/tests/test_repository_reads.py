@@ -117,6 +117,22 @@ class DownloadLimitTest(_Repository):
             self.assertIn("large/data.txt", self.read("find", self.repo, "*.txt"))
             self.assertIn("needle in the source", self.read("cat", self.repo, "src/app/main.md"))
 
+    def test_filtered_search_downloads_only_the_files_it_selects(self) -> None:
+        for filters in (("--glob", "*.md"), ("--glob", "!large"), ("--type", "md")):
+            with self.subTest(filters), mock.patch.object(_clone, "MAX_DOWNLOAD_BYTES", 1_000_000):
+                output = self.read("rg", *filters, self.repo, "needle")
+                self.assertIn("docs/guide.md", output)
+                self.assertIn("src/app/main.md", output)
+
+    def test_media_is_downloaded_only_when_named(self) -> None:
+        video = self.origin / "large" / "data.txt"
+        video.rename(video.with_name("demo.mp4"))
+        self.commit({"large/notes.md": "needle in the notes\n"})
+        with mock.patch.object(_clone, "MAX_DOWNLOAD_BYTES", 1_000_000):
+            self.assertIn("large/notes.md", self.read("rg", self.repo, "needle"))
+            named = self.scout("rg", "--path", "large/demo.mp4", self.repo, "needle")
+        self.assertIn("1 MB", named.output)
+
     def test_slow_search_stops_at_the_time_limit(self) -> None:
         with mock.patch.object(_clone, "MAX_DOWNLOAD_SECONDS", 2):
             self.assert_whole_repository_search_stops("2 second")
@@ -171,6 +187,35 @@ class RepositoryReadTest(_Repository):
                 self.assertIn("docs/guide.md", output)
                 self.assertNotIn("docs/guide.txt", output)
                 self.assertNotIn("src/app/main.md", output)
+
+    def test_search_that_selects_no_files_has_no_matches(self) -> None:
+        for args in (("--glob", "*.rs"), ("--path", "docs", "--type", "rust")):
+            with self.subTest(args):
+                self.assertIn("no matches", self.read("rg", *args, self.repo, "needle"))
+
+    def test_invalid_file_filter_is_an_error(self) -> None:
+        self.commit({"images/logo.png": "x\n"})
+        for path in ("docs", "images"):
+            with self.subTest(path):
+                result = self.scout("rg", "--path", path, "--type", "nonsense", self.repo, "needle")
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn("nonsense", result.output)
+
+    def test_find_expands_brace_alternatives(self) -> None:
+        self.commit({"templates/{{cookiecutter.name}}/setup.cfg": "x\n"})
+        cases = {
+            "docs/*.{md,txt}": {"docs/guide.md", "docs/guide.txt"},
+            "{docs/*,src/{app,lib}/**}.md": {"docs/guide.md", "src/app/main.md"},
+            "{{cookiecutter.name}}/*": {"templates/{{cookiecutter.name}}/setup.cfg"},
+            "{app,{{cookiecutter.name}}}/*": {
+                "src/app/main.md",
+                "templates/{{cookiecutter.name}}/setup.cfg",
+            },
+        }
+        for pattern, expected in cases.items():
+            with self.subTest(pattern):
+                output = self.read("find", self.repo, pattern)
+                self.assertEqual(set(output.split("\n\n", 1)[1].split()), expected)
 
     def test_whole_repository_search_covers_every_committed_file(self) -> None:
         self.commit({".gitignore": "docs/\n"})
