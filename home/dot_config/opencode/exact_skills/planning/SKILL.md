@@ -18,6 +18,9 @@ discovery, the plan file, and review.
   each review against the last version saved for that path. Reuse an existing file only when it is
   this plan; otherwise pick another slug.
 - Edit the file with file tools. Re-read it before each revision; the user may edit it in review.
+- Revise by replacing outdated text wherever it appears, so the plan reads as current throughout. Do
+  not add progress, dated amendments, or notes on what the text used to say; commits and tickets
+  hold those.
 
 ## Review
 
@@ -62,6 +65,11 @@ it, or record with the slice why it cannot hold the case. For each new stored va
 background process, name the requirement that fails without it (user need, security, data safety, or
 operations); if none does, leave it out. If evidence contradicts a settled decision, report the
 conflict and resolve it in the interview; do not silently narrow the outcome.
+
+For each behavior of an outside system that the design relies on, cite evidence below the plan's
+rule from the running system or its source; documentation alone does not show how it treats the real
+data. When read-only discovery cannot show it, make the first workstream test it before anything
+depends on it, and state under Please check what happens if the test fails.
 
 Discovery ends with the open decisions: choices the request, settled answers, and evidence leave
 unsettled that the plan's human part would state (see Interview), plus the workspace choice when
@@ -109,7 +117,8 @@ implementation.
   decision records the interview settles into the plan's work, written after approval.
 
 - The interview ends when no open decision remains, every fact is looked up, and nothing is silently
-  assumed. Listing a fact as unverified does not count as looking it up. A change with no open
+  assumed. Listing a fact as unverified does not count as looking it up; only outside-system
+  behavior that Discovery assigns to a first-workstream test may stay open. A change with no open
   decision needs no questions.
 
 ## Plan contract
@@ -139,8 +148,9 @@ map", not "`index.ts` imports the map and registers an agent transform".
 
 ## Fidelity
 
-- Map every settled behavior, non-goal, derived contract, migration, recovery path, and presentation
-  change to a workstream or explicitly settled deferral. Compression must not weaken or defer scope.
+- Write a coverage list below the plan's rule: every request, settled decision, derived contract,
+  migration, recovery path, and presentation change, each with the workstream that delivers it or
+  the exclusion that leaves it out. Compression must not weaken or defer scope.
 - Preserve settled contract names, finite variants, transitions, and distinctions exactly. Do not
   substitute a similar role, status, or field unless evidence proves semantic equivalence.
 - Every new field, state, or policy needs an owning foundation, production path, persistence or
@@ -170,22 +180,30 @@ map", not "`index.ts` imports the map and registers an agent transform".
   must stand alone in plain language for a reader who has not seen the code. Cover product behavior
   and architecture (which component owns what, how components and systems connect), not the files,
   symbols, or steps that implement them. Name a file, setting, or command only when the reader uses
-  it directly:
-  - Why: 1-3 sentences on current behavior and what it costs or blocks; state only what the request,
+  it directly. Use these sections in this order; omit an empty one, except Boundaries, which then
+  says "None":
+  - Why: 1-2 sentences on current behavior and what it costs or blocks; state only what the request,
     tickets, or discovery support.
-  - What changes: the outcome the reader experiences when the work is done. Report removed or
-    replaced files the reader edits under Boundaries that change, not here.
-  - Decisions: every product and architecture decision and assumption, covering behavior, scope,
-    responsibilities, compatibility, and risk. Mark each that departs from an earlier agreement and
-    name that agreement. State each as its consequence, with at most one reason the reader can judge
-    without the code. Internal choices and code-level reasons (call order, framework behavior,
-    internal names) belong below the rule.
-  - Boundaries that change: only boundaries visible outside the codebase (persisted schema and data,
-    externally observable API behavior, emitted events, other cross-system contracts). State each
-    change concretely (e.g., `400, was 500`) and name its owning slice.
-  - Not in scope: non-goals and settled deferrals.
-  - Order of work: one line per workstream, with dependencies.
-  - How we know it worked: the observable acceptance checks.
+  - What changes: the outcome the reader experiences when the work is done. For UI work, give the
+    behavior and at most one sketch; leave visual details, in both parts, to a look review listed
+    under Your actions.
+  - Boundaries: changes visible outside the codebase (persisted schema and data, externally
+    observable API behavior, emitted events, other cross-system contracts) and removed or replaced
+    files the reader edits. State each concretely (e.g., `400, was 500`).
+  - Please check: what approval accepts that the reader has not seen, most consequential first.
+    Cover product and architecture choices and assumptions made without asking, departures from an
+    earlier agreement (name it), risks that could stop or redo work, exclusions the reader might not
+    expect (always include requested work left out), and documents or other artifacts nobody
+    requested. State each as its consequence, with at most one reason the reader can judge without
+    the code. A decision the interview should have asked does not belong here; ask it first.
+  - Your actions: setup only the reader can do, points where work stops for their review, and checks
+    only they can perform.
+  - Already agreed: one line per decision the user made or accepted, without reasons.
+
+- Keep everything before Already agreed under about 400 words, not counting sketches and diagrams.
+  State each fact once above the rule, in the first section it fits. When over the limit, move
+  detail that would not change the reader's approval below the rule, never a boundary or a Please
+  check item.
 
   Above versus below the rule:
 
@@ -193,29 +211,31 @@ map", not "`index.ts` imports the map and registers an agent transform".
   What changes: Failed syncs retry up to three times before reporting an error.
   Below the rule: Add a retry policy to `SyncOperation`.
 
-  Decisions: A sync that still fails after retries keeps the previous data.
+  Please check: A sync that still fails after retries keeps the previous data.
   Below the rule: Retries use exponential backoff.
   ```
 
-- Above the rule, add a Mermaid diagram for each case that applies: ERD when persisted entities,
-  relationships, or cardinality change; sequence when an added or changed flow crosses two or more
-  systems; flowchart when three or more components change ownership or connections, or an external
-  dependency is added or removed; state diagram when an added or changed lifecycle has three or more
-  states. Label with domain terms drawn from discovery sources, aligned to the project glossary when
-  one exists; never code identifiers. No class or call-level diagrams. Text still states every
-  decision.
+- Above the rule, add no diagram by default. Add a Mermaid flowchart only when a flow has three or
+  more branches with different outcomes, and a state diagram only when a lifecycle has three or more
+  states and can loop or end in more than one way. Label with domain terms drawn from discovery
+  sources, aligned to the project glossary when one exists; never code identifiers. Text still
+  states every decision.
 
 - Below the rule, write the implementation part for implementation and the auditor: invariants,
-  contract graph, and each workstream as a heading stating its outcome, followed by numbered slices.
-  Label each slice that changes a listed boundary. It must not add a decision, boundary change, or
-  deferral missing above. Invariants are only rules the implementation must keep; put code-level
-  reasons and rejected alternatives with the contract or slice they shaped.
+  coverage (see Fidelity), contract graph, order of work, each workstream as a heading stating its
+  outcome followed by numbered slices, and the observable acceptance outcomes of the whole plan.
+  Label each slice that changes a listed boundary. It must not add a product or architecture
+  decision, boundary change, user action, risk that could stop work, or unexpected exclusion missing
+  above. Invariants are only rules the implementation must keep; put code-level reasons and rejected
+  alternatives with the contract or slice they shaped.
 
-- Use one concise execution map, not a handoff transcript or wide table. Reference shared rules
-  instead of repeating them. Length follows scope, not a numeric target.
+- Below the rule, use one concise execution map, not a handoff transcript or wide table. Reference
+  shared rules instead of repeating them. Its length follows scope, not a numeric target.
 
-- Check the draft against the fidelity inventory. Confirm concrete touchpoints, complete lifecycles,
+- Check the draft against the coverage list. Confirm concrete touchpoints, complete lifecycles,
   independent boundaries, dependency order, and observable acceptance for every settled outcome.
+  Delete each slice step whose removal would leave the contracts, touchpoints, and acceptance
+  unchanged.
 
 - Submit only when the interview left no open decision. Preserve approved outcomes when revising a
-  plan after implementation feedback; identify changes that need renewed approval.
+  plan after implementation feedback; list changes that need renewed approval under Please check.
