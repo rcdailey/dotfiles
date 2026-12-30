@@ -40,7 +40,9 @@ Before editing, trace the affected flow and inspect relevant callers.
 - Satisfy analyzer and linter rules by changing the code. MUST NOT suppress or downgrade a rule
   because the current code happens to comply: the rule guards future edits and removes the need to
   trace what the code does. Suppress only when no compliant form exists, at the narrowest scope,
-  with the reason.
+  with the reason. An existing suppression is not a settled decision, even with a stated reason:
+  before copying or extending one, verify that no compliant form exists. Report every suppression
+  you add.
 
 ## General
 
