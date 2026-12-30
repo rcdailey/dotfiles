@@ -121,6 +121,11 @@ implementation.
   behavior that Discovery assigns to a first-workstream test may stay open. A change with no open
   decision needs no questions.
 
+- When a later finding or a changed rule challenges a settled decision, reopen the interview for it
+  in the same question format; the context states what was agreed, what now challenges it, and what
+  the user loses by changing it. Update the plan with the answer before starting its review. When a
+  review is already open, say with the question that approval must wait for the updated plan.
+
 ## Plan contract
 
 Include only what implementation requires without rediscovering the design:
