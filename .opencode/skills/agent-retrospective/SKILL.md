@@ -43,6 +43,10 @@ says otherwise. Run independent searches in parallel. Collect:
   `tools --name <tool> --output` without `--roots` so subagents count, and check each rejection
   against what the agent actually did; a rejection of valid work is a tool bug.
 - **Reply shape:** `replies --json` piped into jq, for length, labels, and how turns end.
+- **Subagent focus:** `replies --agent <name> --json --full -n 0`, without `--roots`, returns every
+  run's report in the window. Search all of them for incidents and workarounds the agent reported
+  itself before sampling runs, and search each parent session after the run for problems the
+  subagent missed.
 - **Text for third parties:** when the focus covers agents that write for people outside the session
   (PR comments, tickets, messages), extract that text from their tool inputs (`tools --json --full`
   piped into jq) and read it; those readers never complain in the session.

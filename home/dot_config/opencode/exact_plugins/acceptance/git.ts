@@ -32,6 +32,12 @@ export async function repositoryRoot(directory: string) {
   return realpath(root.trim());
 }
 
+/** Returns the Git directory that every worktree of the repository shares. */
+export async function commonDirectory(repository: string) {
+  const args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+  return realpath((await git(repository, args)).trim());
+}
+
 export async function resolveTree(repository: string, revision: string) {
   return (await git(repository, ["rev-parse", "--verify", `${revision}^{tree}`])).trim();
 }
@@ -103,10 +109,20 @@ const WORKSPACE_IDENTITY = {
   GIT_COMMITTER_EMAIL: "acceptance@localhost",
 };
 
+async function currentBranch(repository: string) {
+  return (await git(repository, ["branch", "--show-current"])).trim() || "audit";
+}
+
+async function parentArguments(repository: string) {
+  if (await unbornHead(repository)) return [];
+  return ["-p", (await git(repository, ["rev-parse", "HEAD"])).trim()];
+}
+
 /**
  * Recreates a standalone Git checkout whose HEAD commits the previous tree and whose index and
- * files hold the pending tree. Objects resolve through alternates, so nothing is copied into or
- * written to the audited repository.
+ * files hold the pending tree. It carries the repository's branches, tags, and history, because
+ * builds derive versions from them. Objects resolve through alternates, so nothing is copied from
+ * or written to the audited repository.
  */
 export async function materializeWorkspace(
   repository: string,
@@ -116,13 +132,18 @@ export async function materializeWorkspace(
   pendingTree: string,
 ) {
   await rm(workspace, { recursive: true, force: true });
-  await git(stateDirectory, ["init", "--quiet", "--initial-branch=audit", workspace]);
+  const branch = await currentBranch(repository);
+  await git(stateDirectory, ["init", "--quiet", `--initial-branch=${branch}`, workspace]);
   const alternates = [await objectDirectory(repository), join(stateDirectory, "objects")];
   await writeFile(join(workspace, ".git/objects/info/alternates"), `${alternates.join("\n")}\n`);
+  const refs = ["heads", "tags", "remotes"].map((kind) => `+refs/${kind}/*:refs/${kind}/*`);
+  const fetch = ["fetch", "--quiet", "--update-head-ok", "--update-shallow", repository, ...refs];
+  await git(workspace, fetch);
   const env = { ...process.env, ...WORKSPACE_IDENTITY };
-  const message = ["commit-tree", previousTree, "-m", "Previous audited tree"];
+  const parent = await parentArguments(repository);
+  const message = ["commit-tree", previousTree, ...parent, "-m", "Previous audited tree"];
   const commit = (await git(workspace, message, env)).trim();
-  await git(workspace, ["update-ref", "refs/heads/audit", commit]);
+  await git(workspace, ["update-ref", "HEAD", commit]);
   await git(workspace, ["read-tree", "--reset", "-u", pendingTree]);
 }
 

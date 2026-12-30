@@ -136,6 +136,57 @@ test("a session rejects a different repository", async () => {
   );
 });
 
+test("a resumed session follows its repository to another worktree", async () => {
+  commit();
+  const topic = join(root, "repository.topic");
+  git("worktree", "add", "--quiet", "-b", "topic", topic);
+  const inTopic = { sessionID: "session-a", directory: topic };
+  await writeFile(join(topic, "staged.txt"), "changed\n");
+  await begin(inTopic);
+  await finish(inTopic, "fail", [
+    {
+      case: "content",
+      status: "fail",
+      evidence: "wrong text",
+      paths: ["repository.topic:staged.txt"],
+    },
+  ]);
+  await begin(inTopic);
+  const abandoned = sandboxOf(await workspace(inTopic), "repository.topic");
+  git("worktree", "remove", "--force", topic);
+  await writeFile(join(repository, "staged.txt"), "fixed\n");
+
+  const output = await begin(session());
+
+  expect(output).toContain("Iteration: 2\n");
+  expect(output).toContain(`Repository: repository (primary) ${repository}\n`);
+  expect(output).toContain("M\tstaged.txt");
+  expect(output).toContain("- [stale] content: fail; wrong text (paths: repository:staged.txt)");
+  expect(await diff(session(), ["staged.txt"])).toContain("-changed\n+fixed\n");
+  expect(await done()).toEndWith("Result: stable");
+  expect(abandoned).toContain("repository.topic.acceptance-");
+  expect(existsSync(abandoned)).toBe(false);
+});
+
+test("workspace keeps the repository's branch, history, and tags", async () => {
+  commit();
+  git("tag", "v1.0.0");
+  git("branch", "other");
+  git("switch", "--quiet", "-c", "topic");
+  const head = git("rev-parse", "HEAD");
+  await begin(session());
+
+  const path = sandboxOf(await workspace(session()));
+
+  const inWorkspace = (...args: string[]) =>
+    execFileSync("git", args, { cwd: path, encoding: "utf8" }).trim();
+  expect(inWorkspace("branch", "--show-current")).toBe("topic");
+  expect(inWorkspace("rev-parse", "HEAD^")).toBe(head);
+  expect(inWorkspace("describe", "--tags", "--abbrev=0")).toBe("v1.0.0");
+  expect(inWorkspace("rev-parse", "other")).toBe(head);
+  expect(git("rev-parse", "topic")).toBe(head);
+});
+
 test("workspace stages the pending tree on top of the previous tree", async () => {
   commit();
   await writeFile(join(repository, "staged.txt"), "changed\n");

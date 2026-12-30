@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import {
   captureTree,
   changedPaths,
+  commonDirectory,
   headTree,
   materializeWorkspace,
   repositoryRoot,
@@ -18,6 +19,8 @@ const SCHEMA_VERSION = 2;
 
 interface RepositoryState {
   path: string;
+  /** Shared by all worktrees. Missing from older sessions, which therefore cannot change worktree. */
+  common_directory?: string;
   base_tree: string;
   audited_tree: string | null;
   pending_tree: string | null;
@@ -152,6 +155,7 @@ function locked<T>(directory: string, operation: () => Promise<T>) {
 async function newRepository(path: string, base?: string): Promise<RepositoryState> {
   return {
     path,
+    common_directory: await commonDirectory(path),
     base_tree: base ? await resolveTree(path, base) : await headTree(path),
     audited_tree: null,
     pending_tree: null,
@@ -160,8 +164,34 @@ async function newRepository(path: string, base?: string): Promise<RepositorySta
 
 async function checkBase(name: string, repository: RepositoryState, base?: string) {
   if (base && repository.base_tree !== (await resolveTree(repository.path, base))) {
-    throw new SnapshotError(`Base for ${name} differs from the existing acceptance session`);
+    throw new SnapshotError(
+      `Base for ${name} differs from the existing acceptance session; omit it on resume`,
+    );
   }
+}
+
+/**
+ * Points the primary repository at the worktree the session now runs in, so an audit survives the
+ * removal of its original worktree. Snapshot trees stay valid because worktrees share objects.
+ */
+async function followPrimary(directory: string, state: SnapshotState, primaryPath: string) {
+  const { [state.primary]: stored, ...others } = state.repositories;
+  if (stored.path === primaryPath) return;
+  if (stored.common_directory !== (await commonDirectory(primaryPath))) {
+    throw new SnapshotError(`session belongs to ${stored.path}, not ${primaryPath}`);
+  }
+  const name = basename(primaryPath);
+  if (others[name]) {
+    throw new SnapshotError(`repository name ${name} is already used by ${others[name].path}`);
+  }
+  // An interrupted audit leaves its sandbox beside the old worktree, where no later cleanup looks.
+  await rm(sandboxPath(directory, stored), { recursive: true, force: true });
+  const oldPrefix = `${state.primary}:`;
+  const renamed = (path: string) =>
+    path.startsWith(oldPrefix) ? `${name}:${path.slice(oldPrefix.length)}` : path;
+  state.ledger = state.ledger.map((entry) => ({ ...entry, paths: entry.paths.map(renamed) }));
+  state.repositories = { [name]: { ...stored, path: primaryPath }, ...others };
+  state.primary = name;
 }
 
 /** Adds or confirms caller-named repositories; a resumed session may add but never move one. */
@@ -183,8 +213,8 @@ async function addRepositories(state: SnapshotState, scope: Scope, inputs: Repos
 
 async function validatedState(directory: string, primaryPath: string, base?: string) {
   const state = await loadState(directory);
-  const primary = basename(primaryPath);
   if (!state) {
+    const primary = basename(primaryPath);
     return {
       version: SCHEMA_VERSION,
       primary,
@@ -194,11 +224,8 @@ async function validatedState(directory: string, primaryPath: string, base?: str
       ledger: [],
     } satisfies SnapshotState;
   }
-  const stored = state.repositories[state.primary];
-  if (state.primary !== primary || stored?.path !== primaryPath) {
-    throw new SnapshotError(`session belongs to ${stored?.path}, not ${primaryPath}`);
-  }
-  await checkBase(primary, stored, base);
+  await followPrimary(directory, state, primaryPath);
+  await checkBase(state.primary, state.repositories[state.primary], base);
   return state;
 }
 

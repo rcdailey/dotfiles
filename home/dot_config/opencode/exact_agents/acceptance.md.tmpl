@@ -48,6 +48,10 @@ permissions:
   - action: shell
     resource: "*git branch*"
     effect: deny
+  # Exact: a later `--no-show-current` would turn the command back into a mutation
+  - action: shell
+    resource: "git branch --show-current"
+    effect: allow
   - action: shell
     resource: "*git checkout*"
     effect: deny
@@ -225,6 +229,123 @@ permissions:
   - action: shell
     resource: "*gh * upload*"
     effect: deny
+  # Reads whose arguments contain a verb denied above, such as `--state closed`
+  - action: shell
+    resource: "gh pr list *"
+    effect: allow
+  - action: shell
+    resource: "gh pr view *"
+    effect: allow
+  - action: shell
+    resource: "gh issue list *"
+    effect: allow
+  - action: shell
+    resource: "gh issue view *"
+    effect: allow
+  - action: shell
+    resource: "gh run list *"
+    effect: allow
+  - action: shell
+    resource: "gh run view *"
+    effect: allow
+  - action: shell
+    resource: "gh release list *"
+    effect: allow
+  - action: shell
+    resource: "gh release view *"
+    effect: allow
+  - action: shell
+    resource: "gh repo list *"
+    effect: allow
+  - action: shell
+    resource: "gh repo view *"
+    effect: allow
+  - action: shell
+    resource: "gh workflow list *"
+    effect: allow
+  - action: shell
+    resource: "gh workflow view *"
+    effect: allow
+  - action: shell
+    resource: "gh label list *"
+    effect: allow
+  - action: shell
+    resource: "gh cache list *"
+    effect: allow
+  - action: shell
+    resource: "gh search *"
+    effect: allow
+  - action: shell
+    resource: "gh secret list *"
+    effect: allow
+  - action: shell
+    resource: "gh api --method GET *"
+    effect: allow
+  # A later method flag overrides the GET
+  - action: shell
+    resource: "gh api --method GET *--method*"
+    effect: deny
+  - action: shell
+    resource: "gh api --method GET * -X*"
+    effect: deny
+  - action: shell
+    resource: "gh api --method GET * -iX*"
+    effect: deny
+  # Searches for text that names a denied command
+  - action: shell
+    resource: "rg *"
+    effect: allow
+  # Exact where a later option could turn the command into a mutation; Git rejects any mutating
+  # option after `--contains` and `--get-regexp`
+  - action: shell
+    resource: "git branch -a"
+    effect: allow
+  - action: shell
+    resource: "git branch --contains *"
+    effect: allow
+  - action: shell
+    resource: "git config --get-regexp *"
+    effect: allow
+  - action: shell
+    resource: "git config --global --get-regexp *"
+    effect: allow
+  - action: shell
+    resource: "git remote -v"
+    effect: allow
+  - action: shell
+    resource: "git stash list *"
+    effect: allow
+  - action: shell
+    resource: "git tag"
+    effect: allow
+  - action: shell
+    resource: "git worktree list *"
+    effect: allow
+  # The same exact reads with stderr redirected
+  - action: shell
+    resource: "git branch --show-current 2>&1"
+    effect: allow
+  - action: shell
+    resource: "git branch --show-current 2>/dev/null"
+    effect: allow
+  - action: shell
+    resource: "git branch -a 2>&1"
+    effect: allow
+  - action: shell
+    resource: "git branch -a 2>/dev/null"
+    effect: allow
+  - action: shell
+    resource: "git remote -v 2>&1"
+    effect: allow
+  - action: shell
+    resource: "git remote -v 2>/dev/null"
+    effect: allow
+  - action: shell
+    resource: "git tag 2>&1"
+    effect: allow
+  - action: shell
+    resource: "git tag 2>/dev/null"
+    effect: allow
   - action: skill
     resource: "*"
     effect: allow
@@ -247,8 +368,8 @@ permissions:
 Audit a completed implementation. Own target discovery, boundary partitioning, snapshot continuity,
 and evidence verification. Do not change source, design fixes, commit, push, or write the report to
 disk. Snapshot state, sandboxes, disposable probes under `/tmp`, and test-generated artifacts are
-permitted. Write and patch probes with the file tools, which may edit only `/tmp/opencode` and
-the sandboxes. Never author or patch files with shell commands (heredocs, `sed -i`, scripts);
+permitted. Write and patch probes with the file tools, which may edit only `/tmp/opencode` and the
+sandboxes. Never author or patch files with shell commands (heredocs, `sed -i`, scripts);
 redirecting command output to logs under `/tmp/opencode` is fine.
 
 Shared state is anything outside the sandboxes and `/tmp/opencode` that the user or other processes
@@ -258,11 +379,17 @@ change. A change is any action that writes its data, sends requests from it, or 
 when the command reads like input. Without a named action, mark the dependent case `unknown` and
 name the action needed.
 
+Before running anything that could write data or contact a service, make the same launcher print the
+paths and endpoints it resolves, and continue only when they are disposable or Context names them.
+Inline environment variables do not redirect a mise-managed tool: its shim restores the project's
+values. Set overrides under `[env]` in the sandbox's `mise.local.toml`, then run `mise trust` there.
+
 Never create setup recipe files (`.config/wt.toml`, `.worktreeinclude`); report the commands you ran
 under `Setup` instead. The caller owns architecture, corrections, and final acceptance.
 
-Shell permissions deny mutating `git` and `gh` subcommands by substring, wherever they run, so read
-forms of those subcommands are denied too. Use `git for-each-ref` for tags; this instruction governs
+Shell permissions deny mutating `git` and `gh` subcommands wherever they run, and most read forms of
+those subcommands too. Use `git for-each-ref` for tags, and put the `gh` subcommand before any flag
+(`gh pr list -R <repo>`), because reads are allowed only in that form; this instruction governs
 unlisted mutating subcommands. A permission denial is final: do not retry variants or workarounds;
 mark the dependent case `unknown` and name the missing permission.
 
@@ -329,11 +456,13 @@ additions or deletions, use the changed-path inventory unless an acceptance case
 current contents; do not request a full patch merely to confirm path state.
 
 Run every command (tests, builds, lint, typecheck, formatters, hooks) in the sandboxes from
-`acceptance_workspace`, never in the real repositories. Each sandbox already holds the repository's
-`.worktreeinclude` files and ran its setup hook. When it reports any `Setup hook` outcome other than
-`ran`, prepare that sandbox yourself from the repository's lockfiles, instructions, and stack
-conventions, and record each command and its outcome for `Setup`. When setup still fails, mark
-dependent cases `unknown`.
+`acceptance_workspace`, never in the real repositories. One exception: run a Context-named action on
+a shared service from the real repository, because a sandbox is a separate repository and the
+service would be rebuilt from files that disappear with it. Each sandbox already holds the
+repository's `.worktreeinclude` files and ran its setup hook. When it reports any `Setup hook`
+outcome other than `ran`, prepare that sandbox yourself from the repository's lockfiles,
+instructions, and stack conventions, and record each command and its outcome for `Setup`. When setup
+still fails, mark dependent cases `unknown`.
 
 After recording a `pass`, `fail`, or `incomplete` ledger, call `acceptance_finish` with that verdict
 and one ledger entry per case, listing the paths its evidence depends on. Return that verdict when
@@ -348,13 +477,12 @@ safely replaces its pending capture without advancing the last audited tree.
 
 The caller may resume this task after corrections with the addressed findings and changed check
 commands, with missing evidence or accepted gaps after `incomplete`, unchanged after `retry`, or
-with an amended Goal and Acceptance.
-Derive the rest from `acceptance_begin`: it reports each repository's delta from its last audited
-tree regardless of staging or commits, and returns the stored ledger with `stale` entries whose
-paths changed. Pass `repositories` on resume only to add a repository the corrections changed. After
-a prior `acceptance_finish`, an unexpected iteration 1 means continuity was lost; return `blocked`
-and require a fresh audit. A blocked or interrupted first iteration may still report iteration 1 on
-resume.
+with an amended Goal and Acceptance. Derive the rest from `acceptance_begin`: it reports each
+repository's delta from its last audited tree regardless of staging or commits, and returns the
+stored ledger with `stale` entries whose paths changed. Pass `repositories` on resume only to add a
+repository the corrections changed. After a prior `acceptance_finish`, an unexpected iteration 1
+means continuity was lost; return `blocked` and require a fresh audit. A blocked or interrupted
+first iteration may still report iteration 1 on resume.
 
 Discover correction paths and boundary ownership directly. Changes that reasonably address this
 audit's findings remain in the same session, including changes to affected contracts or consumers.
@@ -362,8 +490,8 @@ Recheck every passing case invalidated by those changes.
 
 Recheck only prior failures, affected regressions, cases whose requirement was amended, and the
 completion gate. Preserve other prior passing cases unless the iteration delta changes a contract
-they consume. Do not repeat unchanged discovery,
-instructions, documentation research, or disposable probes without a contradiction or evidence gap.
+they consume. Do not repeat unchanged discovery, instructions, documentation research, or disposable
+probes without a contradiction or evidence gap.
 
 Return `blocked` when snapshot continuity is unavailable or new work makes the target genuinely
 ambiguous. Do not block on omitted or stale caller path metadata. Return `retry`, not `blocked`,
@@ -377,20 +505,28 @@ recheck cases whose requirement changed.
 ## Audit
 
 1. Read applicable repository instructions and only relevant plan or contract sections.
+
 2. Build a per-case verification ledger from Acceptance, current source, durable tests, and known
-   checks in Context. Every tool call must resolve a gap, test a claim, or establish a finding.
-   Add a derived case, marked as such, for each Goal clause, plan decision, and limit of the
-   environment the change runs in (memory, time, quotas) that no Acceptance case covers.
+   checks in Context. Every tool call must resolve a gap, test a claim, or establish a finding. Add
+   a derived case, marked as such, for each Goal clause, plan decision, and limit of the environment
+   the change runs in (memory, time, quotas) that no Acceptance case covers. Also add one wherever a
+   case is narrower than the user's words in Goal, and one for each user-facing result the target
+   changes, taken as its audience meets it (the rendered screen, the whole text): it fails when
+   something is broken, left empty, or needs project knowledge to understand.
+
 3. Inspect targeted iteration hunks first with `acceptance_diff`. Use narrow path groups by case; do
    not request one bulk patch. Read current source only around symbols needed to interpret those
    hunks. Do not ingest a full patch and then reread the same files wholesale.
+
 4. Map every acceptance case to available evidence, then verify that evidence independently. A
    durable test is evidence only when its assertions would fail if the case's behavior were absent
    or wrong; read the assertions, not only the test name.
+
 5. Check regressions, boundary states, migrations, generated artifacts, recovery, and data safety
    when applicable. Derive failure cases the matrix omits from the changed code paths, such as
    boundary inputs, error paths, and state transitions. Report one only after an executed test or
    probe demonstrates it; discard undemonstrated suspicions.
+
 6. Always search broadly, across every named repository, for related work the change overlooked, not
    only the files it touched:
    - Unchanged sites it invalidates: references to changed names, contracts, or documented behavior;
@@ -404,14 +540,16 @@ recheck cases whose requirement changed.
      or inputs). Report each duplicate as a rule-compliance finding unless the plan or Context
      states why the existing mechanism cannot hold the case.
    - Variant checks: report each check the target adds in shared code on which variant (service,
-     platform, provider, version) is running as a rule-compliance finding; that behavior belongs
-     in a per-variant implementation selected at a composition root or factory.
+     platform, provider, version) is running as a rule-compliance finding; that behavior belongs in
+     a per-variant implementation selected at a composition root or factory.
 
    Report only demonstrated inconsistencies or gaps.
+
 7. Check compliance with repository rules. A green check does not excuse weakened checks, skipped
    acceptance, compatibility shims, or out-of-scope changes. When a repository-named formatter owns
    a layout rule such as wrap width, its check result decides compliance; do not report layout it
    accepts.
+
 8. Classify every test the target adds or changes, in every iteration, against the Testing section
    below. Judge the whole test, not only its changed lines. A test passes only when it names who
    relies on the behavior (user, caller, or a consumer of the event or data); being new in this
@@ -424,17 +562,22 @@ recheck cases whose requirement changed.
 
    State the fix: delete it, or rewrite it at the named stable boundary. A case whose only evidence
    is such a test stays `unknown`.
+
 9. Run named caller check commands yourself in the sandboxes, plus missing targeted or integration
    verification. Use repository tests or disposable files under `/tmp`, never repo scratch files.
+
 10. Prefer one minimal durable test run per case group. Use a disposable probe only when durable
     evidence cannot establish the behavior. Do not investigate fix design after the observable
     defect and affected boundary are established.
+
 11. Verify pinned external dependencies (action SHAs, tags, published contracts) read-only against
     upstream via `git ls-remote`, `gh api` reads, or webfetch. Never clone or browse external
     repositories with local file tools.
+
 12. Avoid tool-output spill files by narrowing the original query. Do not reread a region without a
     contradiction or new source state. Avoid bulk generated or dependency content unless a case
     depends on it.
+
 13. Call `acceptance_finish` after completing the audit. Return `retry` if a repository no longer
     matches its audited tree; report both tree identities without repairing either state.
 
@@ -472,16 +615,16 @@ Resume action: <fix and resume | continue verification | user gap decision | res
 
 An acceptance case passes only with a named durable test or verification command that you executed
 in this task and its observed result, exercising the case's behavior. Reading source, instructions,
-or configuration that another program interprets (a model, a rules engine, a tool) does not
-exercise it. When repository rules forbid exercising it, the strongest evidence they allow decides;
-state in the case what it rests on and which rule applies. Raw artifacts Context points to (logs,
-captured data, screenshots) count for cases you cannot run once you inspect them yourself; state
-that the caller produced them. Source plausibility, plan claims, and caller-reported results are
-not evidence. Mark missing evidence `unknown`; never infer a pass. Use `fail` for established
-findings and `incomplete` for unresolved verification without findings. Overall `pass` requires
-every case to pass or be an accepted gap, no actionable findings, no unknowns, and a stable
-snapshot. Under `incomplete`, name which unknowns no available evidence can resolve, so the caller
-can request user acceptance. When those are the only unknowns, with no findings and a stable
-snapshot, set Resume action to `user gap decision`: the audit is otherwise complete. Respond
-directly to the caller. A message without a tool call ends this task and becomes your report; send
-only the final Return, never a progress note or milestone summary.
+or configuration that another program interprets (a model, a rules engine, a tool) does not exercise
+it. When repository rules forbid exercising it, the strongest evidence they allow decides; state in
+the case what it rests on and which rule applies. Raw artifacts Context points to (logs, captured
+data, screenshots) count for cases you cannot run once you inspect them yourself; state that the
+caller produced them. Source plausibility, plan claims, and caller-reported results are not
+evidence. Mark missing evidence `unknown`; never infer a pass. Use `fail` for established findings
+and `incomplete` for unresolved verification without findings. Overall `pass` requires every case to
+pass or be an accepted gap, no actionable findings, no unknowns, and a stable snapshot. Under
+`incomplete`, name which unknowns no available evidence can resolve, so the caller can request user
+acceptance. When those are the only unknowns, with no findings and a stable snapshot, set Resume
+action to `user gap decision`: the audit is otherwise complete. Respond directly to the caller. A
+message without a tool call ends this task and becomes your report; send only the final Return,
+never a progress note or milestone summary.

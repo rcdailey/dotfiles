@@ -87,8 +87,9 @@ export const Acceptance = {
           "Capture the current nonignored files of the primary repository and every named " +
           "repository as the pending acceptance iteration, and list each one's changed paths " +
           "since its last audited tree. Independent of the Git index and commits. Resuming " +
-          "this session continues its iteration history, remembers named repositories, and " +
-          "returns the stored ledger with entries whose paths changed marked stale.",
+          "this session, also from another worktree of the primary repository, continues its " +
+          "iteration history, remembers named repositories, and returns the stored ledger with " +
+          "entries whose paths changed marked stale.",
         input: {
           type: "object",
           properties: {
@@ -154,11 +155,11 @@ export const Acceptance = {
         name: "acceptance_workspace",
         description:
           "Recreate a ready-to-run sandbox beside each repository: a standalone Git checkout " +
-          "whose HEAD commits the previous audited tree and whose index and files hold the " +
-          "pending tree, plus ignored files listed in the repository's .worktreeinclude, after " +
-          "the repository's .config/wt.toml pre-start hook runs. Reports each sandbox path, " +
-          "copied files, and the hook outcome. Each call discards prior edits. Requires " +
-          "acceptance_begin first.",
+          "whose HEAD commits the previous audited tree on top of the repository's history and " +
+          "whose index and files hold the pending tree, plus ignored files listed in the " +
+          "repository's .worktreeinclude, after the repository's .config/wt.toml pre-start hook " +
+          "runs. Reports each sandbox path, copied files, and the hook outcome. Each call " +
+          "discards prior edits. Requires acceptance_begin first.",
         input: NO_INPUT,
         options: DIRECT_TOOL,
         async execute(_input, context) {
