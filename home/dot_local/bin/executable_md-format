@@ -3,18 +3,38 @@
 # config sets a line length, so repos that do not hard-wrap keep their line breaks. An
 # .editorconfig max_line_length alone does not count: `rumdl config get` does not report it.
 #
+# Rumdl merges nested .markdownlint-cli2.* configs only from its working directory down, so it runs
+# from the repository root.
+#
 # OpenCode picks formatters by final extension only, so it calls this for every .tmpl file;
 # templates other than .md.tmpl exit untouched. Rumdl does not understand template actions and can
 # break them (it wraps inside quoted strings), so a .md.tmpl file is restored, with exit status 1,
 # when formatting would change any line that contains `{{`.
 set -euo pipefail
 
-file=${1##*/}
-[[ $file != *.tmpl || $file == *.md.tmpl ]] || exit 0
+[[ $1 != *.tmpl || $1 == *.md.tmpl ]] || exit 0
 
-cd "$(dirname "$1")"
+dir=$(cd -- "$(dirname -- "$1")" && pwd -P)
+file=$dir/${1##*/}
+root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || root=$dir
+
+# Whether the config rumdl applies to the file sets a line length. `rumdl config get` reads only the
+# nearest config, so this climbs the .markdownlint-cli2.* files that rumdl merges, up to the first
+# one with an MD013 entry: a nearer entry replaces the inherited one whole.
+sets_line_length() (
+  cd -- "$dir" || return 1
+  while [[ $(rumdl config get MD013.line-length) == *"[from default]"* ]]; do
+    [[ $(rumdl config get MD013) != *"[from project config]"* ]] || return 1
+    config=$(rumdl config file | tail -n 1)
+    [[ $config == "$root"/*/.markdownlint-cli2.* ]] || return 1
+    cd -- "${config%/*}/.." || return 1
+    [[ $(rumdl config file | tail -n 1) == */.markdownlint-cli2.* ]] || return 1
+  done
+)
+
+cd -- "$root"
 reflow=()
-if [[ $(rumdl config get MD013.line-length) != *"[from default]"* ]]; then
+if sets_line_length; then
   reflow=(--config MD013.reflow=true --config 'MD013.reflow-mode="normalize"')
 fi
 format=(rumdl fmt --silent ${reflow[@]+"${reflow[@]}"} -- "$file")
