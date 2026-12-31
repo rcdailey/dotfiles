@@ -42,8 +42,8 @@ interface Call {
   signal: AbortSignal;
 }
 
-// Heads the permission request that approves worktrunk hook commands. An experimental.tool.auto
-// policy in opencode.jsonc matches this text to force a prompt; change both together.
+// Heads the permission request that approves worktrunk hook commands. In opencode.jsonc, a
+// permission rule and an experimental.tool.auto policy match this text; change all three together.
 const HOOK_APPROVAL = "worktrunk hooks to approve:";
 
 interface Worktree {
@@ -144,8 +144,10 @@ export const WorktrunkTools = {
      *
      * The request uses the `shell` action because OpenCode's prompt lists a shell request's
      * resources, here the hook command templates, while other actions show only their name.
-     * Shell deny rules therefore still refuse it, and the policy matching HOOK_APPROVAL makes the
-     * user see the commands, whatever the agent's shell rules allow or a plugin decides.
+     * The commands form one resource under HOOK_APPROVAL, because separate resources would match
+     * rules by their own text and a command matching an ask rule would send the request to the
+     * permission reviewer, which could refuse it before the user is asked. The rule for
+     * HOOK_APPROVAL allows the request past the reviewer, and the policy then forces the prompt.
      */
     const approveHooks = async (directory: string, call: Call) => {
       const listing = check(
@@ -162,8 +164,10 @@ export const WorktrunkTools = {
         agent: call.agent,
         action: "shell",
         resources: [
-          HOOK_APPROVAL,
-          ...commands.filter((command) => !command.approved).map((command) => command.template),
+          [
+            HOOK_APPROVAL,
+            ...commands.filter((command) => !command.approved).map((command) => command.template),
+          ].join("\n"),
         ],
         source: { type: "tool", messageID: call.messageID, id: call.id },
       });

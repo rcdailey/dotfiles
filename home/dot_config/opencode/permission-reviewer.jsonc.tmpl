@@ -2,9 +2,27 @@
 // The plugin has its own model setting; virtual-models.jsonc does not apply to it.
 {
 {{- if eq .opencodeProvider "anthropic" }}
-  "model": "anthropic/claude-haiku-5-5",
+  "model": "anthropic/claude-sonnet-5-6",
+  "variant": "low",
+  // The default format makes a second model call per review and discards its answer
+  "outputFormat": "text",
 {{- else }}
   "model": "openai/gpt-6-luna",
-{{- end }}
   "variant": "medium",
+{{- end }}
+  // OpenCode reviews a chained command as one request. When another part of a sudo chain needs
+  // review, this sends the chain to the user instead of letting the model refuse it first. The
+  // plugin can still refuse a chain that wipes a disk or the root directory, or whose sudo it does
+  // not recognize: sudoedit, and sudo in backticks, a quoted substitution, or a heredoc. It can
+  // never approve one without the user.
+  "enforcementMode": "enforce",
+  "policyRules": [
+    {
+      "id": "sudo-prompts-user",
+      "source": "global",
+      "when": { "privilegeEscalation": true },
+      "effect": "manual",
+      "reason": "This command raises privileges, so the user must decide",
+    },
+  ],
 }

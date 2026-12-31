@@ -188,6 +188,8 @@
 
     // Help output is read-only; last so it overrides the shell deny and ask rules above
     { "action": "shell", "resource": "* --help *", "effect": "allow" },
+    // Skips the permission reviewer whatever the hook commands contain; `policies` forces a prompt
+    { "action": "shell", "resource": "worktrunk hooks*", "effect": "allow" },
 
     { "action": "skill", "resource": "customize-opencode", "effect": "deny" },
     { "action": "read", "resource": "*", "effect": "allow" },
