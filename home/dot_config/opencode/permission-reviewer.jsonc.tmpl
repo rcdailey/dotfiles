@@ -1,0 +1,10 @@
+// Model that answers permission asks before they reach the user (opencode-permission-reviewer).
+// The plugin has its own model setting; virtual-models.jsonc does not apply to it.
+{
+{{- if eq .opencodeProvider "anthropic" }}
+  "model": "anthropic/claude-haiku-5-5",
+{{- else }}
+  "model": "openai/gpt-6-luna",
+{{- end }}
+  "variant": "medium",
+}

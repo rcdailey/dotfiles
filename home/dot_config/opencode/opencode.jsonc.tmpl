@@ -8,12 +8,23 @@
     // The codexbar-token plugin feeds CodexBar only while a location is loaded; if CodexBar shows
     // expired Claude tokens after idle periods, revisit this (false never unloads)
     "location_idle_timeout": "2 hours",
-    "policies": [
-      // Hide these providers even when their credentials are detected
-      { "action": "provider.use", "resource": "github-copilot", "effect": "deny" },
-      { "action": "provider.use", "resource": "opencode", "effect": "deny" },
-    ],
   },
+  "policies": [
+    // Hide these providers even when their credentials are detected
+    { "action": "provider.use", "resource": "github-copilot", "effect": "deny" },
+    { "action": "provider.use", "resource": "opencode", "effect": "deny" },
+
+    // Always prompt the user. Denying tool.auto forces a prompt that neither a plugin nor a saved
+    // approval can answer. Do not add an ask rule for these to `permissions`: the permission
+    // reviewer would then review them first, and could refuse them without a prompt.
+    { "action": "experimental.tool.auto", "resource": "shell:sudo*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "shell:*gh repo create*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "shell:*gh repo delete*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "shell:*gh secret set*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "shell:*gh secret delete*", "effect": "deny" },
+    // Heading the worktrunk-tools plugin puts first when it asks to approve a repository's hooks
+    { "action": "experimental.tool.auto", "resource": "shell:worktrunk hooks*", "effect": "deny" },
+  ],
   // Agent models come from virtual-models.jsonc; a `model` here would override it
   "agents": {
     // Planning runs inside build via the planning skill; switching agents mid-session invalidates
@@ -65,6 +76,8 @@
     // The next tag is the OpenCode V2 release line; latest is V1 and does not load in V2
     "@ex-machina/opencode-anthropic-auth@next",
 {{- end }}
+    // Decides `ask` results before they prompt; permission-reviewer.jsonc sets its model
+    { "package": "opencode-permission-reviewer@latest", "options": {} },
   ],
   // A provider block forces that provider into the model picker, even without credentials,
   // so only the selected provider may have one.
@@ -113,7 +126,6 @@
     // file and system operations
     { "action": "shell", "resource": "rm -r*", "effect": "ask" },
     { "action": "shell", "resource": "rm -r* /tmp/*", "effect": "allow" },
-    { "action": "shell", "resource": "sudo*", "effect": "ask" },
     { "action": "shell", "resource": "shutdown*", "effect": "ask" },
     { "action": "shell", "resource": "reboot*", "effect": "ask" },
 
@@ -149,15 +161,11 @@
     { "action": "shell", "resource": "*gh release delete*", "effect": "ask" },
     { "action": "shell", "resource": "*gh release edit*", "effect": "ask" },
     { "action": "shell", "resource": "*gh release upload*", "effect": "ask" },
-    { "action": "shell", "resource": "*gh repo create*", "effect": "ask" },
-    { "action": "shell", "resource": "*gh repo delete*", "effect": "ask" },
     { "action": "shell", "resource": "*gh repo archive*", "effect": "ask" },
     { "action": "shell", "resource": "*gh repo rename*", "effect": "ask" },
     { "action": "shell", "resource": "*gh repo edit*", "effect": "ask" },
     { "action": "shell", "resource": "*gh workflow run*", "effect": "ask" },
     { "action": "shell", "resource": "*gh label delete*", "effect": "ask" },
-    { "action": "shell", "resource": "*gh secret set*", "effect": "ask" },
-    { "action": "shell", "resource": "*gh secret delete*", "effect": "ask" },
     { "action": "shell", "resource": "*gh variable set*", "effect": "ask" },
     { "action": "shell", "resource": "*gh variable delete*", "effect": "ask" },
 

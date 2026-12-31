@@ -9,7 +9,11 @@ import sys
 
 MANAGED = {
     "$schema": "https://opencode.ai/v2/cli.json",
-    "plugins": ["./herdr-opencode"],
+    # The reviewer's status line; opencode.jsonc registers its server half.
+    "plugins": [
+        "./herdr-opencode",
+        {"package": "opencode-permission-reviewer@latest", "options": {}},
+    ],
     "attention": {"notifications": False, "sound": True, "volume": 0.2},
     "diffs": {"view": "unified"},
     "session": {"grouping": "none", "sidebar": "hide", "thinking": "hide", "verbosity": "medium"},

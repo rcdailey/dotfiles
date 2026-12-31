@@ -42,8 +42,9 @@ interface Call {
   signal: AbortSignal;
 }
 
-// Marks the permission request that approves worktrunk hook commands; see approveHooks
-const HOOK_APPROVAL = "worktrunkHookApproval";
+// Heads the permission request that approves worktrunk hook commands. An experimental.tool.auto
+// policy in opencode.jsonc matches this text to force a prompt; change both together.
+const HOOK_APPROVAL = "worktrunk hooks to approve:";
 
 interface Worktree {
   branch?: string;
@@ -143,8 +144,8 @@ export const WorktrunkTools = {
      *
      * The request uses the `shell` action because OpenCode's prompt lists a shell request's
      * resources, here the hook command templates, while other actions show only their name.
-     * Shell deny rules therefore still refuse it, and the evaluate hook below turns an allow into
-     * an ask so the user always sees the commands, whatever the agent's shell rules allow.
+     * Shell deny rules therefore still refuse it, and the policy matching HOOK_APPROVAL makes the
+     * user see the commands, whatever the agent's shell rules allow or a plugin decides.
      */
     const approveHooks = async (directory: string, call: Call) => {
       const listing = check(
@@ -160,10 +161,10 @@ export const WorktrunkTools = {
         sessionID: call.sessionID,
         agent: call.agent,
         action: "shell",
-        resources: commands
-          .filter((command) => !command.approved)
-          .map((command) => command.template),
-        metadata: { [HOOK_APPROVAL]: true },
+        resources: [
+          HOOK_APPROVAL,
+          ...commands.filter((command) => !command.approved).map((command) => command.template),
+        ],
         source: { type: "tool", messageID: call.messageID, id: call.id },
       });
       check(
@@ -171,11 +172,6 @@ export const WorktrunkTools = {
         "config approvals add",
       );
     };
-
-    await ctx.permission.hook("evaluate", (event) => {
-      if (event.metadata?.[HOOK_APPROVAL] === true && event.effect === "allow")
-        event.effect = "ask";
-    });
 
     await ctx.tool.transform((tools) => {
       for (const id of REPLACED) tools.remove(id);

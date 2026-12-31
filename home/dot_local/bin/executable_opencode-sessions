@@ -1290,11 +1290,15 @@ def expand_home(resource: str) -> str:
 
 
 @cache
-def project_config(project_id: str, worktree: str) -> tuple[tuple[str, ...], tuple[dict, ...]]:
-    """Config document labels and top-level permission rules for a project.
+def project_config(
+    project_id: str, worktree: str
+) -> tuple[tuple[str, ...], tuple[dict, ...], tuple[dict, ...]]:
+    """Config document labels, top-level permission rules, and forced-prompt policies.
 
     Each rule is tagged with its source label. Agent-specific and session-scoped rules are not
-    included.
+    included. The policies are the experimental.tool.auto statements, whose deny makes a matching
+    call prompt whatever its rules say. The last match decides in both lists, but policies from
+    earlier documents win, so theirs come last.
     """
     documents = config_documents(project_id, worktree)
     rules = list(BASE_RULES)
@@ -1306,11 +1310,21 @@ def project_config(project_id: str, worktree: str) -> tuple[tuple[str, ...], tup
             if rule.get("action") in PATH_ACTIONS:
                 resource = expand_home(resource)
             rules.append({**rule, "resource": resource, "source": label})
-    return tuple(label for label, _ in documents), tuple(rules)
+    policies = [
+        policy
+        for _, data in reversed(documents)
+        for policy in data.get("policies") or []
+        if isinstance(policy, dict) and policy.get("action") == "experimental.tool.auto"
+    ]
+    return tuple(label for label, _ in documents), tuple(rules), tuple(policies)
 
 
 def config_rules(project: sqlite3.Row) -> tuple[dict, ...]:
     return project_config(project["id"], project["worktree"])[1]
+
+
+def prompt_policies(project: sqlite3.Row) -> tuple[dict, ...]:
+    return project_config(project["id"], project["worktree"])[2]
 
 
 def wildcard_variants(pattern: str) -> tuple[str, ...]:
@@ -1461,10 +1475,10 @@ def agent_rules(agent: str | None) -> tuple[dict, ...]:
 
 
 class PermissionReplay:
-    """Infers which shell calls prompted, by evaluating today's rules against stored commands.
+    """Infers which shell calls needed approval, by evaluating today's rules on stored commands.
 
-    Rules changed since a call was made, plugin decisions, and actions other than shell are not
-    reflected. Saved approvals count only for calls made after they were saved.
+    Rules changed since a call was made and actions other than shell are not reflected. Nor is who
+    approved: a plugin may answer an ask rule without a prompt, but not a forced-prompt policy. Saved approvals count only for calls made after they were saved.
     """
 
     def __init__(self, connection: sqlite3.Connection) -> None:
@@ -1486,6 +1500,12 @@ class PermissionReplay:
         )
         asks = []
         for resource in shell_resources(command):
+            policy = last_match(
+                "experimental.tool.auto", f"shell:{resource}", prompt_policies(project)
+            )
+            if policy and policy["effect"] == "deny":
+                asks.append({"rule": policy["resource"], "command": resource})
+                continue
             rule = last_match("shell", resource, rules)
             if rule and rule["effect"] == "ask" and not self.approved(row, resource):
                 asks.append({"rule": rule["resource"], "command": resource})
@@ -1761,15 +1781,16 @@ def parse_args() -> argparse.Namespace:
             "checks the text shown (call summary and output), so text copied from output works. "
             "--permission: OpenCode records blocks (a deny rule) and declines (the user said no), "
             "but not prompts or approvals. 'asked' and 'approved' are inferred by evaluating the "
-            "current rules and saved approvals against each shell subcommand; each match prints "
-            "the rule and the subcommand that triggered it."
+            "current rules, policies, and saved approvals against each shell subcommand; each "
+            "match prints the rule and the subcommand that triggered it. 'approved' means the "
+            "call ran, whether the user or a permission plugin allowed it."
         ),
     )
     tools.add_argument("session", nargs="?", help="only this session (ID or slug)")
     tools.add_argument(
         "--permission",
         choices=("asked", "approved", "declined", "blocked"),
-        help="only calls that prompted, ran after a prompt, were declined, or hit a deny rule",
+        help="only calls that needed approval, got it and ran, were declined, or hit a deny rule",
     )
     tools.add_argument("--name", help="tool name substring, e.g. shell or research_")
     tools.add_argument(
