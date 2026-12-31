@@ -805,7 +805,7 @@ def tool_call_rows(connection: sqlite3.Connection, args: argparse.Namespace) -> 
                    {source.call} AS call, {source.via} AS via,
                    json_extract(m.data, '$.model') AS model, s.agent AS agent,
                    s.parent_id AS parent_id, s.project_id AS project_id,
-                   s.permission AS permission
+                   s.permission AS permission, s.directory AS directory
             FROM session_message m JOIN session_v2 s ON s.id = m.session_id{source.joins}
             {where(clauses)}
             """
@@ -835,14 +835,17 @@ def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> N
         summary = tool_summary(name, state.get("status"), state.get("input"), via)
         if not all(pattern.search(f"{summary}\n{output}") for pattern in patterns):
             continue
-        asks, outcome = [], None
+        matches, outcome = [], None
         if replay:
             if not output.startswith(UNPROMPTED_ERROR):
-                asks = replay.asks(row, name, state.get("input"))
-            outcome = permission_outcome(output, state.get("status"), asks)
-            asked = bool(asks) or outcome == "declined"
+                matches = replay.asks(row, name, state.get("input"))
+            outcome = permission_outcome(output, state.get("status"), matches)
+            asked = bool(matches) or outcome == "declined"
             if not (asked if args.permission == "asked" else outcome == args.permission):
                 continue
+            if output.startswith(RULE_BLOCK_ERROR):
+                action = output.removeprefix(RULE_BLOCK_ERROR).strip()
+                matches = replay.denials(row, action, state.get("input"))
         shown += 1
         show_output = args.output or output.startswith("ERROR:")
         if args.json:
@@ -861,16 +864,18 @@ def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> N
             if show_output and not via:
                 record["output"] = output
             if replay:
-                record["permission"] = {"outcome": outcome, "asks": asks}
+                record["permission"] = {"outcome": outcome, "matches": matches}
             print(json.dumps(record, ensure_ascii=False))
             continue
         print(
             f"{row['session_id']} [{row['seq']}] {format_time(row['time_created'])}  "
             f"{clip(summary, None if args.full else 300)}"
         )
-        for ask in asks:
-            command = clip(one_line(ask["command"]), None if args.full else args.width)
-            print(f"  {outcome}: {ask['rule']}  <-  {command}")
+        for match in matches:
+            resource = clip(one_line(match["resource"]), None if args.full else args.width)
+            print(f"  {outcome}: {match['rule']}  <-  {resource}")
+        if replay and not matches:
+            print(f"  {outcome}: no current rule matches")
         output = output.strip()
         if not output or not show_output:
             continue
@@ -1289,42 +1294,57 @@ def expand_home(resource: str) -> str:
     return resource
 
 
-@cache
-def project_config(
-    project_id: str, worktree: str
-) -> tuple[tuple[str, ...], tuple[dict, ...], tuple[dict, ...]]:
-    """Config document labels, top-level permission rules, and forced-prompt policies.
+class ProjectConfig(NamedTuple):
+    """What a project's config documents say about permissions; the last match in a list decides.
 
-    Each rule is tagged with its source label. Agent-specific and session-scoped rules are not
-    included. The policies are the experimental.tool.auto statements, whose deny makes a matching
-    call prompt whatever its rules say. The last match decides in both lists, but policies from
-    earlier documents win, so theirs come last.
+    prompt_policies holds the experimental.tool.auto statements, whose deny makes a matching call
+    prompt whatever its rules say. Policies from earlier documents win, so theirs come last.
     """
+
+    labels: tuple[str, ...]
+    rules: tuple[dict, ...]
+    prompt_policies: tuple[dict, ...]
+    agent_rules: dict[str, list[dict]]
+
+
+def tagged_rules(rules, source: str) -> list[dict]:
+    """Rules as OpenCode evaluates them, with ~ expanded in path rules, tagged with their source."""
+    tagged = []
+    for rule in rules or []:
+        if not isinstance(rule, dict):
+            continue
+        resource = rule.get("resource", "")
+        if rule.get("action") in PATH_ACTIONS:
+            resource = expand_home(resource)
+        tagged.append({**rule, "resource": resource, "source": source})
+    return tagged
+
+
+@cache
+def project_config(project_id: str, worktree: str) -> ProjectConfig:
     documents = config_documents(project_id, worktree)
     rules = list(BASE_RULES)
+    agents: dict[str, list[dict]] = {}
     for label, data in documents:
-        for rule in data.get("permissions") or []:
-            if not isinstance(rule, dict):
-                continue
-            resource = rule.get("resource", "")
-            if rule.get("action") in PATH_ACTIONS:
-                resource = expand_home(resource)
-            rules.append({**rule, "resource": resource, "source": label})
+        rules += tagged_rules(data.get("permissions"), label)
+        for agent, settings in (data.get("agents") or {}).items():
+            if isinstance(settings, dict):
+                source = f"{label} agent {agent}"
+                agents.setdefault(agent, []).extend(
+                    tagged_rules(settings.get("permissions"), source)
+                )
     policies = [
         policy
         for _, data in reversed(documents)
         for policy in data.get("policies") or []
         if isinstance(policy, dict) and policy.get("action") == "experimental.tool.auto"
     ]
-    return tuple(label for label, _ in documents), tuple(rules), tuple(policies)
+    labels = tuple(label for label, _ in documents)
+    return ProjectConfig(labels, tuple(rules), tuple(policies), agents)
 
 
 def config_rules(project: sqlite3.Row) -> tuple[dict, ...]:
-    return project_config(project["id"], project["worktree"])[1]
-
-
-def prompt_policies(project: sqlite3.Row) -> tuple[dict, ...]:
-    return project_config(project["id"], project["worktree"])[2]
+    return project_config(project["id"], project["worktree"]).rules
 
 
 def wildcard_variants(pattern: str) -> tuple[str, ...]:
@@ -1401,6 +1421,8 @@ def approval_effect(action: str, resource: str, rules) -> str:
 # OpenCode stores rule blocks and declines as tool errors, but publishes prompts and approvals only
 # as transient events. PermissionReplay therefore infers prompts from rules and saved approvals.
 BLOCKED_ERROR = "ERROR: permission.rejected: "
+# A deny rule's block ends with the action; other text is a plugin's or OpenCode's own reason.
+RULE_BLOCK_ERROR = BLOCKED_ERROR + "Permission denied: "
 DECLINED_ERROR = "ERROR: aborted: The user declined this tool call"
 # Plugin guards and the shell scanner reject a call before its rules are evaluated, so it never
 # prompted. OpenCode gives those errors no type of their own.
@@ -1462,23 +1484,26 @@ def last_match(action: str, resource: str, rules) -> dict | None:
 
 
 @cache
-def agent_rules(agent: str | None) -> tuple[dict, ...]:
-    """Permission rules from the agent's file in the global config directory, if it has any."""
-    file = config_home() / "agents" / f"{agent}.md"
-    if not agent or not file.is_file():
-        return ()
-    parts = file.read_text().split("---\n", 2)
-    if len(parts) < 3 or parts[0]:
-        return ()
-    rules = (yaml.safe_load(parts[1]) or {}).get("permissions") or []
-    return tuple({**rule, "source": f"agent {agent}"} for rule in rules)
+def agent_rules(agent: str, project_id: str, worktree: str) -> tuple[dict, ...]:
+    """The agent's own rules, from config documents and its global and project files."""
+    rules = list(project_config(project_id, worktree).agent_rules.get(agent, []))
+    for directory in (config_home(), Path(worktree) / ".opencode"):
+        file = directory / "agents" / f"{agent}.md"
+        if not file.is_file():
+            continue
+        parts = file.read_text().split("---\n", 2)
+        if len(parts) == 3 and not parts[0]:
+            frontmatter = yaml.safe_load(parts[1]) or {}
+            rules += tagged_rules(frontmatter.get("permissions"), short_path(str(file)))
+    return tuple(rules)
 
 
 class PermissionReplay:
-    """Infers which shell calls needed approval, by evaluating today's rules on stored commands.
+    """Infers which rules decided a call, by evaluating today's rules on its stored input.
 
-    Rules changed since a call was made and actions other than shell are not reflected. Nor is who
-    approved: a plugin may answer an ask rule without a prompt, but not a forced-prompt policy. Saved approvals count only for calls made after they were saved.
+    Asks are inferred for shell calls only. Rules changed since a call was made are not reflected,
+    nor is who approved: a plugin may answer an ask rule without a prompt, but not a forced-prompt
+    policy. Saved approvals count only for calls made after they were saved.
     """
 
     def __init__(self, connection: sqlite3.Connection) -> None:
@@ -1487,29 +1512,62 @@ class PermissionReplay:
         for row in connection.execute("SELECT * FROM permission"):
             self.saved.setdefault(row["project_id"], []).append(row)
 
+    def rules(self, row: sqlite3.Row, project: sqlite3.Row) -> tuple[dict, ...]:
+        return (
+            *config_rules(project),
+            *agent_rules(row["agent"] or "", project["id"], project["worktree"]),
+            *(decode(row["permission"]) or []),
+        )
+
     def asks(self, row: sqlite3.Row, name: str | None, tool_input) -> list[dict]:
         """Subcommands that needed approval, each with the rule that asked."""
         command = (tool_input or {}).get("command") if name == "shell" else None
         project = self.projects.get(row["project_id"])
         if not isinstance(command, str) or project is None:
             return []
-        rules = (
-            *config_rules(project),
-            *agent_rules(row["agent"]),
-            *(decode(row["permission"]) or []),
-        )
+        rules = self.rules(row, project)
+        policies = project_config(project["id"], project["worktree"]).prompt_policies
         asks = []
         for resource in shell_resources(command):
-            policy = last_match(
-                "experimental.tool.auto", f"shell:{resource}", prompt_policies(project)
-            )
+            policy = last_match("experimental.tool.auto", f"shell:{resource}", policies)
             if policy and policy["effect"] == "deny":
-                asks.append({"rule": policy["resource"], "command": resource})
+                asks.append({"rule": policy["resource"], "resource": resource})
                 continue
             rule = last_match("shell", resource, rules)
             if rule and rule["effect"] == "ask" and not self.approved(row, resource):
-                asks.append({"rule": rule["resource"], "command": resource})
+                asks.append({"rule": rule["resource"], "resource": resource})
         return asks
+
+    def denials(self, row: sqlite3.Row, action: str, tool_input) -> list[dict]:
+        """Resources of a blocked call that a deny rule for the action matches.
+
+        Only shell commands and paths are recognized as resources; for other calls, only rules
+        that cover the whole action match.
+        """
+        project = self.projects.get(row["project_id"])
+        if project is None:
+            return []
+        tool_input = tool_input or {}
+        command, path = tool_input.get("command"), tool_input.get("path")
+        resources = [""]
+        if action == "shell" and isinstance(command, str):
+            resources = shell_resources(command)
+        elif action in PATH_ACTIONS and isinstance(path, str):
+            directory = Path(row["directory"])
+            absolute = Path(os.path.normpath(directory / path))
+            resources = [path, str(absolute)]
+            # OpenCode names files inside the project relative to the session's directory.
+            if absolute.is_relative_to(directory) or absolute.is_relative_to(project["worktree"]):
+                resources.append(os.path.relpath(absolute, directory))
+        rules = self.rules(row, project)
+        denials = {}
+        for resource in resources:
+            rule = last_match(action, resource, rules)
+            if rule and rule["effect"] == "deny":
+                denials.setdefault(
+                    rule["resource"], {"rule": rule["resource"], "resource": resource}
+                )
+        return list(denials.values())
 
     def approved(self, row: sqlite3.Row, resource: str) -> bool:
         saved = self.saved.get(row["project_id"], [])
@@ -1587,7 +1645,8 @@ def command_approvals(connection: sqlite3.Connection, args: argparse.Namespace) 
 
     if args.dir:
         print(f"project: {project_label(projects[0], duplicates)}  id: {projects[0]['id']}")
-        print("config: " + ", ".join(project_config(projects[0]["id"], projects[0]["worktree"])[0]))
+        labels = project_config(projects[0]["id"], projects[0]["worktree"]).labels
+        print("config: " + ", ".join(labels))
     repeated = []
     for (action, resource), effects in sorted(groups.items(), key=order):
         total = sum(map(len, effects.values()))
@@ -1779,18 +1838,19 @@ def parse_args() -> argparse.Namespace:
             "Calls a Code Mode 'execute' script made are listed after it, marked 'via execute'; "
             "they have no output of their own (it is part of the script's output). --match "
             "checks the text shown (call summary and output), so text copied from output works. "
-            "--permission: OpenCode records blocks (a deny rule) and declines (the user said no), "
-            "but not prompts or approvals. 'asked' and 'approved' are inferred by evaluating the "
-            "current rules, policies, and saved approvals against each shell subcommand; each "
-            "match prints the rule and the subcommand that triggered it. 'approved' means the "
-            "call ran, whether the user or a permission plugin allowed it."
+            "--permission: OpenCode records declines (the user said no) and blocks (a deny rule, "
+            "a permission plugin, or a run that cannot prompt refused; the error gives the "
+            "reason), but not prompts, approvals, or rules. 'asked' and 'approved' are inferred "
+            "for shell calls. Every rule shown is inferred from the current config, so a call "
+            "whose rule has since changed shows none. 'approved' means the call ran, whether the "
+            "user or a permission plugin allowed it."
         ),
     )
     tools.add_argument("session", nargs="?", help="only this session (ID or slug)")
     tools.add_argument(
         "--permission",
         choices=("asked", "approved", "declined", "blocked"),
-        help="only calls that needed approval, got it and ran, were declined, or hit a deny rule",
+        help="only calls that needed approval, got it, were declined, or were refused unprompted",
     )
     tools.add_argument("--name", help="tool name substring, e.g. shell or research_")
     tools.add_argument(
