@@ -39,10 +39,9 @@ under `~/.config/opencode/` do not have these prefixes.
 - `virtual-models.jsonc.tmpl` - Agent models per provider, applied at startup by the
   `virtual-models` plugin. A new agent needs a mapping under every provider (pre-commit enforces).
   MUST NOT set agent `model` in `opencode.jsonc` or agent files; it overrides the plugin.
-- `session-permissions.jsonc` - Permission rules the `session-permissions` plugin appends to every
-  session when created, forked, or prompted (never idle ones); they evaluate after all configured
-  rules, including repository configs. Use only to override false-positive matches that configured
-  rules cannot (e.g., a repository deny); put policy in `opencode.jsonc` `permissions`.
+- `permission-reviewer.jsonc.tmpl` - Model that decides `ask` results before they prompt the user.
+  An `ask` rule in `opencode.jsonc` therefore means "review", not "prompt". To always prompt, add an
+  `experimental.tool.auto` deny to `policies` and no `ask` rule for the same command.
 - `AGENTS.md` - Global directives (the file at `~/.config/opencode/AGENTS.md`)
 - `modify_private_cli.json` - Merges managed keys into `cli.json`, which OpenCode also writes
 - `exact_skills/` - Skill definitions (target: `~/.config/opencode/skills/`). Each subdirectory
