@@ -79,6 +79,9 @@ RUMDL_REFLOW = (
     "MD013.reflow = true",
     "--config",
     'MD013.reflow-mode = "normalize"',
+    # The default reads the text between any two "$" as unbreakable math, such as "$HOME and $PATH".
+    "--config",
+    'global.dollar-math = "pandoc"',
 )
 
 

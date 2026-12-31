@@ -2,6 +2,8 @@
 # Repos opt out with `MD060: false` (markdownlint) or an `[MD060]` section (rumdl).
 [global]
 extend-enable = ["MD060"]
+# The default reads the text between any two "$" as unbreakable math, such as "$HOME and $PATH".
+dollar-math = "pandoc"
 
 [MD060]
 style = "aligned"

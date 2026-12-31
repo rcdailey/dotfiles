@@ -94,6 +94,16 @@ class CommitMsgHookTests(unittest.TestCase):
         self.assertTrue(lines[6].startswith("- ") and lines[7].startswith("  "), message)
         self.assertEqual(" ".join(message.split("\n\n")[1].split()), f"{LONG} short tail")
 
+    def test_paragraph_with_shell_variables_wraps_like_prose(self):
+        paragraph = (
+            "Set $HOME before the shell starts because the login shell reads it and then"
+            " exports $PATH for every child process."
+        )
+        self.assert_ok(self.commit_messages("Subject", paragraph))
+        body = self.git("log", "-1", "--format=%b").stdout
+        self.assertEqual(" ".join(body.split()), paragraph)
+        self.assertTrue(all(len(line) <= 72 for line in body.splitlines()), body)
+
     def test_list_items_passed_as_separate_paragraphs_become_one_tight_list(self):
         self.assert_ok(
             self.commit_messages("Subject", "Intro.", f"- {LONG}", "- second", "1. third")
