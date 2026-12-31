@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = []
+# dependencies = ["pyyaml>=6", "tree-sitter>=0.25", "tree-sitter-bash>=0.25"]
 # ///
 """Find and read OpenCode V2 sessions as compact prose.
 
@@ -28,6 +28,10 @@ from datetime import datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import NamedTuple
+
+import tree_sitter
+import tree_sitter_bash
+import yaml
 
 HOME = str(Path.home())
 SCOPES = ("user", "text", "reasoning", "tool", "summary", "result", "notice")
@@ -769,8 +773,9 @@ TOOL_SOURCES = (
 def tool_call_rows(connection: sqlite3.Connection, args: argparse.Namespace) -> list[sqlite3.Row]:
     """Tool calls matching the filters, newest first; nested calls follow the call that made them.
 
-    --match is only prefiltered here (stored JSON differs from the text users see), so the SQL
-    limit applies only without it; the caller re-checks and limits.
+    --match is only prefiltered here (stored JSON differs from the text users see) and
+    --permission is not filtered here at all, so the SQL limit applies only without them; the
+    caller re-checks and limits.
     """
     base, base_params = session_filters(args)
     time_clauses, time_params = time_filters(args, "m.time_created")
@@ -799,13 +804,14 @@ def tool_call_rows(connection: sqlite3.Connection, args: argparse.Namespace) -> 
                    {source.ordinal} AS ordinal, {source.nested_index} AS nested_index,
                    {source.call} AS call, {source.via} AS via,
                    json_extract(m.data, '$.model') AS model, s.agent AS agent,
-                   s.parent_id AS parent_id
+                   s.parent_id AS parent_id, s.project_id AS project_id,
+                   s.permission AS permission
             FROM session_message m JOIN session_v2 s ON s.id = m.session_id{source.joins}
             {where(clauses)}
             """
         )
         params += source_params
-    limit = -1 if args.match else sql_limit(args.limit)
+    limit = -1 if args.match or args.permission else sql_limit(args.limit)
     return connection.execute(
         f"{' UNION ALL '.join(selects)} "
         "ORDER BY time_created DESC, ordinal DESC, nested_index ASC LIMIT ?",
@@ -815,6 +821,7 @@ def tool_call_rows(connection: sqlite3.Connection, args: argparse.Namespace) -> 
 
 def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
     patterns = compile_terms(args.match or [], substring=True)
+    replay = PermissionReplay(connection) if args.permission else None
     shown = 0
     for row in tool_call_rows(connection, args):
         if args.limit and shown >= args.limit:
@@ -828,6 +835,14 @@ def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> N
         summary = tool_summary(name, state.get("status"), state.get("input"), via)
         if not all(pattern.search(f"{summary}\n{output}") for pattern in patterns):
             continue
+        asks, outcome = [], None
+        if replay:
+            if not output.startswith(UNPROMPTED_ERROR):
+                asks = replay.asks(row, name, state.get("input"))
+            outcome = permission_outcome(output, state.get("status"), asks)
+            asked = bool(asks) or outcome == "declined"
+            if not (asked if args.permission == "asked" else outcome == args.permission):
+                continue
         shown += 1
         show_output = args.output or output.startswith("ERROR:")
         if args.json:
@@ -845,12 +860,17 @@ def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> N
             }
             if show_output and not via:
                 record["output"] = output
+            if replay:
+                record["permission"] = {"outcome": outcome, "asks": asks}
             print(json.dumps(record, ensure_ascii=False))
             continue
         print(
             f"{row['session_id']} [{row['seq']}] {format_time(row['time_created'])}  "
             f"{clip(summary, None if args.full else 300)}"
         )
+        for ask in asks:
+            command = clip(one_line(ask["command"]), None if args.full else args.width)
+            print(f"  {outcome}: {ask['rule']}  <-  {command}")
         output = output.strip()
         if not output or not show_output:
             continue
@@ -1364,6 +1384,129 @@ def approval_effect(action: str, resource: str, rules) -> str:
     return "overrides ask: " + "; ".join(dict.fromkeys(map(rule_label, asks)))
 
 
+# OpenCode stores rule blocks and declines as tool errors, but publishes prompts and approvals only
+# as transient events. PermissionReplay therefore infers prompts from rules and saved approvals.
+BLOCKED_ERROR = "ERROR: permission.rejected: "
+DECLINED_ERROR = "ERROR: aborted: The user declined this tool call"
+# Plugin guards and the shell scanner reject a call before its rules are evaluated, so it never
+# prompted. OpenCode gives those errors no type of their own.
+UNPROMPTED_ERROR = "ERROR: unknown: "
+
+
+@cache
+def bash_parser() -> tree_sitter.Parser:
+    return tree_sitter.Parser(tree_sitter.Language(tree_sitter_bash.language()))
+
+
+def shell_resources(command: str) -> list[str]:
+    """Split a command line into the subcommands OpenCode checks against shell rules.
+
+    Approximates packages/core/src/shell/scan.ts: every simple command counts, including those in
+    substitutions, and keeps its redirects and heredoc body. Zsh-only syntax can parse differently.
+    """
+    source = command.encode()
+    resources = []
+    nodes = [bash_parser().parse(source).root_node]
+    while nodes:
+        node = nodes.pop()
+        nodes += reversed(node.children)
+        if node.type != "command":
+            continue
+        top, end = node, node.end_byte
+        while parent := top.parent:
+            if parent.type == "redirected_statement":
+                end = parent.end_byte
+            elif parent.type not in ("pipeline", "list") or parent.children[-1] != top:
+                break
+            top = parent
+        resources.append(source[node.start_byte : end].decode().strip())
+    return resources
+
+
+@cache
+def wildcard_regex(pattern: str) -> re.Pattern[str]:
+    escaped = re.escape(pattern.replace("\\", "/")).replace(r"\*", ".*").replace(r"\?", ".")
+    if escaped.endswith(r"\ .*"):
+        escaped = escaped[: -len(r"\ .*")] + r"(\ .*)?"
+    return re.compile(escaped, re.DOTALL)
+
+
+def wildcard_match(value: str, pattern: str) -> bool:
+    return wildcard_regex(pattern).fullmatch(value.replace("\\", "/")) is not None
+
+
+def last_match(action: str, resource: str, rules) -> dict | None:
+    return next(
+        (
+            rule
+            for rule in reversed(rules)
+            if wildcard_match(action, rule.get("action", ""))
+            and wildcard_match(resource, rule.get("resource", ""))
+        ),
+        None,
+    )
+
+
+@cache
+def agent_rules(agent: str | None) -> tuple[dict, ...]:
+    """Permission rules from the agent's file in the global config directory, if it has any."""
+    file = config_home() / "agents" / f"{agent}.md"
+    if not agent or not file.is_file():
+        return ()
+    parts = file.read_text().split("---\n", 2)
+    if len(parts) < 3 or parts[0]:
+        return ()
+    rules = (yaml.safe_load(parts[1]) or {}).get("permissions") or []
+    return tuple({**rule, "source": f"agent {agent}"} for rule in rules)
+
+
+class PermissionReplay:
+    """Infers which shell calls prompted, by evaluating today's rules against stored commands.
+
+    Rules changed since a call was made, plugin decisions, and actions other than shell are not
+    reflected. Saved approvals count only for calls made after they were saved.
+    """
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.projects = {row["id"]: row for row in connection.execute("SELECT * FROM project")}
+        self.saved: dict[str, list[sqlite3.Row]] = {}
+        for row in connection.execute("SELECT * FROM permission"):
+            self.saved.setdefault(row["project_id"], []).append(row)
+
+    def asks(self, row: sqlite3.Row, name: str | None, tool_input) -> list[dict]:
+        """Subcommands that needed approval, each with the rule that asked."""
+        command = (tool_input or {}).get("command") if name == "shell" else None
+        project = self.projects.get(row["project_id"])
+        if not isinstance(command, str) or project is None:
+            return []
+        rules = (
+            *config_rules(project),
+            *agent_rules(row["agent"]),
+            *(decode(row["permission"]) or []),
+        )
+        asks = []
+        for resource in shell_resources(command):
+            rule = last_match("shell", resource, rules)
+            if rule and rule["effect"] == "ask" and not self.approved(row, resource):
+                asks.append({"rule": rule["resource"], "command": resource})
+        return asks
+
+    def approved(self, row: sqlite3.Row, resource: str) -> bool:
+        saved = self.saved.get(row["project_id"], [])
+        earlier = [item for item in saved if item["time_created"] <= row["time_created"]]
+        return last_match("shell", resource, [dict(item) for item in earlier]) is not None
+
+
+def permission_outcome(output: str, status: str | None, asks: list[dict]) -> str | None:
+    if output.startswith(DECLINED_ERROR):
+        return "declined"
+    if output.startswith(BLOCKED_ERROR):
+        return "blocked"
+    if not asks:
+        return None
+    return "approved" if status in ("completed", "error") else "unsettled"
+
+
 def project_label(project: sqlite3.Row, duplicates: set[str]) -> str:
     label = short_path(project["worktree"])
     if project["worktree"] in duplicates:
@@ -1615,10 +1758,19 @@ def parse_args() -> argparse.Namespace:
         description=(
             "Calls a Code Mode 'execute' script made are listed after it, marked 'via execute'; "
             "they have no output of their own (it is part of the script's output). --match "
-            "checks the text shown (call summary and output), so text copied from output works."
+            "checks the text shown (call summary and output), so text copied from output works. "
+            "--permission: OpenCode records blocks (a deny rule) and declines (the user said no), "
+            "but not prompts or approvals. 'asked' and 'approved' are inferred by evaluating the "
+            "current rules and saved approvals against each shell subcommand; each match prints "
+            "the rule and the subcommand that triggered it."
         ),
     )
     tools.add_argument("session", nargs="?", help="only this session (ID or slug)")
+    tools.add_argument(
+        "--permission",
+        choices=("asked", "approved", "declined", "blocked"),
+        help="only calls that prompted, ran after a prompt, were declined, or hit a deny rule",
+    )
     tools.add_argument("--name", help="tool name substring, e.g. shell or research_")
     tools.add_argument(
         "--status",
