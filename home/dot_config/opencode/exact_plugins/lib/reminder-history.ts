@@ -40,7 +40,6 @@ export function extendPrefix(previous: string, message: unknown): string {
   return createHash("sha256").update(previous).update(canonical).digest("hex");
 }
 
-/** Narrow JSON-shaped objects at the storage and provider-request boundaries. */
-export function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }

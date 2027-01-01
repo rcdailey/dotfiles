@@ -4,22 +4,20 @@
 // unmapped so summaries use the session's model and reuse its prompt cache.
 {
   "provider": {{ .opencodeProvider | quote }},
-  // Prompt-cache lifetime by "provider/model" glob; other models keep the provider default (5 minutes
-  // on Anthropic). Cover the models main sessions run on, including ones a repository or the model
-  // picker selects instead of the build mapping: those sessions often pause 5 to 60 minutes, and a
-  // 1-hour cache saves resending the conversation. Subagents rarely pause that long, so the higher
-  // 1-hour write price makes them cost more; ones on a matching model (acceptance, reviewer) still
-  // get it, since OpenCode sets it per model, not per agent.
-  "cacheTtl": { "anthropic/claude-opus-*": "1h" },
+  // Prompt-cache lifetime by "provider/model" glob; other models keep the provider default. Claude
+  // Code sets its own cache lifetime, an hour on a subscription. This only tells OpenCode, which
+  // otherwise assumes 5 minutes when it decides whether a background compaction can use the cache.
+  "cacheTtl": { "claude-agent/*": "1h" },
   "providers": {
+    // Claude Code's model aliases, which follow the newest version of each family
     "anthropic": {
-      "build": "anthropic/claude-opus-5-6#high",
-      "title": "anthropic/claude-haiku-5-5#low",
-      "explore": "anthropic/claude-haiku-5-5#medium",
-      "acceptance": "anthropic/claude-opus-5-6#high",
-      "researcher": "anthropic/claude-sonnet-5-6#high",
-      "reviewer": "anthropic/claude-opus-5-6#high",
-      "upgrade-analyst": "anthropic/claude-sonnet-5-6#high",
+      "build": "claude-agent/opus#high",
+      "title": "claude-agent/haiku#low",
+      "explore": "claude-agent/haiku#medium",
+      "acceptance": "claude-agent/opus#high",
+      "researcher": "claude-agent/sonnet#high",
+      "reviewer": "claude-agent/opus#high",
+      "upgrade-analyst": "claude-agent/sonnet#high",
     },
     "openai": {
       "build": "openai/gpt-6-sol#medium",

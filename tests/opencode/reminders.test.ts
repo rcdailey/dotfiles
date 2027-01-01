@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { AI, Message as AIMessage } from "@opencode/ai";
-import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
 import type { Plugin } from "@opencode/plugin";
 import { ChatBrevity } from "../../home/dot_config/opencode/exact_plugins/chat-brevity/index.ts";
 import { FileTools } from "../../home/dot_config/opencode/exact_plugins/file-tools/index.ts";
@@ -8,28 +6,11 @@ import * as delivery from "../../home/dot_config/opencode/exact_plugins/lib/syst
 
 type RequestModel = { providerID: string; id: string; variant?: string };
 type Message = { role: string; content: Array<Record<string, unknown>>; id?: string };
-type WireMessage = {
-  role: string;
-  content: string | Array<Record<string, unknown>>;
-  clear_at?: string;
-};
-type Body = { messages: WireMessage[]; system: Array<Record<string, unknown>> };
 
-const anthropic: RequestModel = { providerID: "anthropic", id: "claude-opus-5-6" };
-const openai = { providerID: "openai", id: "gpt-6-astra" };
-const checkpoint = { type: "ephemeral" };
-const user = (text = "Fix the tests") => ({
-  role: "user",
-  content: [{ type: "text", text, cache_control: checkpoint }],
-});
-const call = (id = "read_1") => ({
-  role: "assistant",
-  content: [{ type: "tool_use", id, name: "read", input: {} }],
-});
-const result = (id = "read_1") => ({
-  role: "user",
-  content: [{ type: "tool_result", tool_use_id: id, content: "file", cache_control: checkpoint }],
-});
+const claude: RequestModel = { providerID: "claude-agent", id: "opus" };
+const openai: RequestModel = { providerID: "openai", id: "gpt-6-astra" };
+const user = (text = "Fix the tests") => ({ role: "user", content: [{ type: "text", text }] });
+const reminder = (message: Message) => message.content.at(-1)?.text;
 
 async function harness(
   options: {
@@ -77,27 +58,9 @@ async function harness(
   return {
     store,
     dispatch,
-    async http(messages: unknown[], model = anthropic, kind = "primary", sessionID = "session") {
-      const event = {
-        sessionID,
-        model,
-        kind,
-        request: new Request("https://api.anthropic.com/v1/messages", {
-          method: "POST",
-          headers: { "content-type": "application/json", "anthropic-beta": "existing-beta" },
-          body: JSON.stringify({
-            model: model.id,
-            system: [{ type: "text", text: "Instructions", cache_control: checkpoint }],
-            messages,
-          }),
-        }),
-      };
-      await dispatch("http.request", event);
-      return { body: (await event.request.json()) as Body, headers: event.request.headers };
-    },
     async context(
       messages: Message[],
-      model: RequestModel = openai,
+      model: RequestModel = claude,
       sessionID = "session",
       hook = "context",
     ) {
@@ -108,200 +71,61 @@ async function harness(
   };
 }
 
-test("native reminders follow the existing checkpoint without changing user content", async () => {
-  const host = await harness();
-  const { body, headers } = await host.http([user()]);
-  expect(body.messages).toEqual([
-    user(),
-    { role: "system", clear_at: "next_user_message", content: "Keep it short" },
-  ]);
-  expect(body.system[0].cache_control).toEqual(checkpoint);
-  expect(headers.get("anthropic-beta")).toContain("existing-beta");
-  expect(headers.get("anthropic-beta")).toContain("mid-conversation-system-clear-at-2026-08-21");
-});
-
-test("native reminders follow existing system updates and their checkpoints", async () => {
-  const host = await harness();
-  const update = {
-    role: "system",
-    content: [{ type: "text", text: "New constraint", cache_control: checkpoint }],
-  };
-  const original = [user(), update];
-  const first = await host.http(original);
-  expect(first.body.messages.slice(0, original.length)).toEqual(original);
-  expect(first.body.messages.at(-1)?.clear_at).toBe("next_user_message");
-  const next = await host.http([...original, call(), result()]);
-  expect(next.body.messages.slice(0, first.body.messages.length)).toEqual(first.body.messages);
-});
-
-test("native retries and restarts preserve original reminder text", async () => {
-  const first = await harness();
-  const initial = await first.http([user()], { ...anthropic, variant: "high" });
-  const restarted = await harness({ store: first.store, text: "New guidance" });
-  const retry = await restarted.http([user()], { ...anthropic, variant: "medium" });
-  expect(retry.body).toEqual(initial.body);
-  const plainUser = { role: "user", content: [{ type: "text", text: "Fix the tests" }] };
-  const next = await restarted.http([plainUser, call(), result()]);
-  expect(next.body.messages).toEqual([
-    plainUser,
-    initial.body.messages[1],
-    call(),
-    result(),
-    { role: "system", clear_at: "next_user_message", content: "New guidance" },
-  ]);
-});
-
-test("native reminders never split parallel tool results or unfinished tool calls", async () => {
-  const host = await harness();
-  const parallel = {
-    role: "assistant",
-    content: [...call().content, ...call("read_2").content],
-  };
-  const partial = await host.http([user(), parallel, result()]);
-  expect(partial.body.messages).toEqual([user(), parallel, result()]);
-  const complete = await host.http([user(), parallel, result(), result("read_2")]);
-  expect(complete.body.messages.slice(0, 4)).toEqual([
-    user(),
-    parallel,
-    result(),
-    result("read_2"),
-  ]);
-  expect(complete.body.messages.at(-1)?.clear_at).toBe("next_user_message");
-});
-
-test("native delivery requires Anthropic Opus 4.8+ or Fable 5+", async () => {
-  for (const id of [
-    "claude-opus-4-8",
-    "claude-opus-4-8-20260926",
-    "claude-opus-5",
-    "claude-opus-6",
-    "claude-fable-5",
-    "claude-fable-5-1",
-    "claude-fable-6-20260926",
-  ]) {
-    const host = await harness();
-    const model = { providerID: "anthropic", id };
-    expect((await host.http([user()], model)).body.messages.at(-1)?.clear_at).toBe(
-      "next_user_message",
-    );
-    expect(await host.context([user()], model)).toEqual([user()]);
-  }
-  for (const model of [
-    openai,
-    { providerID: "other", id: anthropic.id },
-    ...["claude-opus-4-7", "claude-fable-4", "claude-sonnet-5", "claude-mythos-5", "unknown"].map(
-      (id) => ({ providerID: "anthropic", id }),
-    ),
-  ]) {
-    const host = await harness();
-    expect((await host.http([user()], model)).body.messages).toEqual([user()]);
-    expect((await host.context([user()], model))[0].content.at(-1)?.text).toBe("Keep it short");
-  }
-});
-
-test("auxiliary requests and non-user tails get no new reminders", async () => {
-  const host = await harness();
-  for (const kind of ["title", "compaction", "generate"]) {
-    expect((await host.http([user()], anthropic, kind)).body.messages).toEqual([user()]);
-  }
-  expect((await host.http([])).body.messages).toEqual([]);
-  expect((await host.http([user(), call()])).body.messages).toEqual([user(), call()]);
-  expect(host.store.size).toBe(0);
-});
-
 // Compaction and generate requests extend the session's request, so they reuse its prompt cache
 // and thinking signatures only if every reminder already sent stays in place.
-test("auxiliary requests replay sent reminders unchanged", async () => {
-  const host = await harness();
-  const sent = await host.http([user(), call(), result()]);
-  const journal = structuredClone([...host.store]);
-  const answer = { role: "assistant", content: [{ type: "text", text: "Fixed" }] };
-  const summarize = user("Summarize the conversation");
-  for (const kind of ["compaction", "generate"]) {
-    const messages = [user(), call(), result(), answer, summarize];
-    const { body } = await host.http(messages, anthropic, kind);
-    expect(body.messages).toEqual([...sent.body.messages, answer, summarize]);
-  }
-  expect([...host.store]).toEqual(journal);
-});
-
-test("fallback auxiliary requests replay sent reminders unchanged", async () => {
+test("auxiliary requests replay sent reminders and add none", async () => {
   const host = await harness();
   const sent = await host.context([user()]);
   const journal = structuredClone([...host.store]);
-  for (const hook of ["compaction", "generate"]) {
-    expect(await host.context([user()], openai, "session", hook)).toEqual(sent);
+  for (const hook of ["compaction", "generate", "title"]) {
+    const summarize = user("Summarize the conversation");
+    expect(await host.context([user(), summarize], claude, "session", hook)).toEqual([
+      ...sent,
+      summarize,
+    ]);
   }
-  expect(await host.context([user("Unsent")], openai, "session", "compaction")).toEqual([
-    user("Unsent"),
-  ]);
   expect([...host.store]).toEqual(journal);
 });
 
 test("compaction, provider switches, undo, and sessions stay isolated", async () => {
   const host = await harness();
-  const first = await host.http([user()]);
+  const first = await host.context([user()]);
   await host.context([user()], openai);
-  const compacted = [user("Summary of earlier work"), call(), result()];
-  const after = await host.http(compacted);
-  expect(after.body.messages.slice(0, 3)).toEqual(compacted);
-  expect(after.body.messages.at(-1)?.clear_at).toBe("next_user_message");
+  const after = await host.context([user("Summary of earlier work")]);
+  expect(reminder(after[0])).toBe("Keep it short");
   const restarted = await harness({ store: host.store, text: "Changed later" });
-  expect((await restarted.http([user()])).body).toEqual(first.body);
-  const separate = await restarted.http([user()], anthropic, "primary", "other-session");
-  expect(separate.body.messages.at(-1)?.content).toBe("Changed later");
+  expect(await restarted.context([user()])).toEqual(first);
+  const separate = await restarted.context([user()], claude, "other-session");
+  expect(reminder(separate[0])).toBe("Changed later");
 });
 
-test("primary and child scopes compose with stable historical placement", async () => {
+test("each plugin's scope and wording follow the session and request model", async () => {
   for (const parentID of [undefined, "parent"]) {
     const host = await harness({ parentID, plugins: [ChatBrevity, FileTools] });
-    const first = await host.http([user()]);
-    const notes = first.body.messages.filter((message) => message.role === "system");
-    expect(notes).toHaveLength(parentID ? 1 : 2);
-    expect(notes.some((note) => String(note.content).includes("Read, search, and edit"))).toBe(
-      true,
-    );
-    expect(notes.some((note) => String(note.content).includes("Follow Chat Style"))).toBe(
-      !parentID,
-    );
-    const next = await host.http([user(), call(), result()]);
-    expect(next.body.messages.slice(0, first.body.messages.length)).toEqual(first.body.messages);
-    expect(next.body.messages.filter((message) => message.role === "system")).toHaveLength(
-      notes.length * 2,
-    );
-  }
-});
-
-test("fallback uses each plugin's scope and the actual request model", async () => {
-  for (const parentID of [undefined, "parent"]) {
-    const host = await harness({ parentID, plugins: [ChatBrevity, FileTools] });
-    const messages = await host.context([user()]);
-    expect(JSON.stringify(messages)).not.toContain("Read, search, and edit");
-    expect(JSON.stringify(messages).includes("first-pass comprehension")).toBe(!parentID);
-    const sonnet = await host.context([user()], { providerID: "anthropic", id: "claude-sonnet-5" });
-    expect(JSON.stringify(sonnet)).toContain("Read, search, and edit");
-    expect(JSON.stringify(sonnet).includes("Follow Chat Style")).toBe(!parentID);
-    expect(JSON.stringify(sonnet)).not.toContain("first-pass comprehension");
+    const other = JSON.stringify(await host.context([user()], openai));
+    expect(other).not.toContain("Read, search, and edit");
+    expect(other.includes("first-pass comprehension")).toBe(!parentID);
+    for (const model of [claude, { providerID: "anthropic", id: "claude-sonnet-5" }]) {
+      const reminded = JSON.stringify(await host.context([user()], model));
+      expect(reminded).toContain("Read, search, and edit");
+      expect(reminded.includes("Follow Chat Style")).toBe(!parentID);
+      expect(reminded).not.toContain("first-pass comprehension");
+    }
   }
 });
 
 test("failed writes leave requests unchanged and allow recovery", async () => {
   const store = new Map<string, unknown>();
   const host = await harness({ store, failWrites: true });
-  const request = new Request("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    body: JSON.stringify({ model: anthropic.id, messages: [user()] }),
-  });
-  const event = { sessionID: "session", model: anthropic, kind: "primary", request };
-  await expect(host.dispatch("http.request", event)).rejects.toThrow("Storage unavailable");
-  expect(event.request).toBe(request);
-  expect(await request.json()).toEqual({ model: anthropic.id, messages: [user()] });
+  const event = { sessionID: "session", model: claude, messages: [user()] };
+  await expect(host.dispatch("context", event)).rejects.toThrow("Storage unavailable");
+  expect(event.messages).toEqual([user()]);
   expect(store.size).toBe(0);
   const retry = await harness({ store });
-  expect((await retry.http([user()])).body.messages.at(-1)?.clear_at).toBe("next_user_message");
+  expect(reminder((await retry.context([user()]))[0])).toBe("Keep it short");
 });
 
-test("fallback preserves history and adds nothing to tool results", async () => {
+test("tool steps keep the sent reminder and add nothing to tool results", async () => {
   const host = await harness();
   const prompt = { id: "user_1", role: "user", content: [{ type: "text", text: "Fix tests" }] };
   const initial = await host.context([prompt]);
@@ -315,109 +139,17 @@ test("fallback preserves history and adds nothing to tool results", async () => 
   expect(next.at(-1)).toEqual(tool);
 });
 
-test("real compilation preserves checkpoints and results across plugins", async () => {
-  const host = await harness({ plugins: [ChatBrevity, FileTools] });
-  const prompt = AIMessage.user("Fix the tests");
-  const assistant = AIMessage.assistant([
-    { type: "tool-call", id: "read_1", name: "read", input: {} },
-    { type: "tool-call", id: "read_2", name: "read", input: {} },
-  ]);
-  const results = ["read_1", "read_2"].map((id) =>
-    AIMessage.tool({
-      id,
-      name: "read",
-      result: "file",
-      resultType: "text",
-    }),
-  );
-  // The client builds the real wire body; the middleware captures it instead of sending it.
-  const sentBodies: Body[] = [];
-  const client = AI.make({
-    middleware: async (request) => {
-      sentBodies.push((await request.json()) as Body);
-      throw new Error("captured");
-    },
-  });
-  const model = anthropicModel(anthropic.id, { apiKey: "test" });
-  let firstNotes: WireMessage[] | undefined;
-  for (const messages of [[prompt], [prompt, assistant, ...results]]) {
-    const count = sentBodies.length;
-    await client
-      .generate({
-        model,
-        system: [
-          { type: "text", text: "Base instructions" },
-          { type: "text", text: "Project rules" },
-        ],
-        tools: [{ name: "read", description: "Read a file", inputSchema: { type: "object" } }],
-        messages,
-      })
-      .catch(() => undefined);
-    expect(sentBodies).toHaveLength(count + 1);
-    const original = sentBodies[count];
-    const event = {
-      sessionID: "session",
-      model: anthropic,
-      kind: "primary",
-      request: new Request("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        body: JSON.stringify(original),
-      }),
-    };
-    await host.dispatch("http.request", event);
-    const sent = (await event.request.json()) as Body;
-    expect(sent.messages.filter((message) => message.role !== "system")).toEqual(original.messages);
-    expect(sent.system).toEqual(original.system);
-    const markers = (body: Body) => [...JSON.stringify(body).matchAll(/"cache_control":/g)].length;
-    expect(markers(original)).toBe(4);
-    expect(markers(sent)).toBe(markers(original));
-    const notes = sent.messages.filter((message) => message.role === "system");
-    if (firstNotes) expect(notes.slice(0, firstNotes.length)).toEqual(firstNotes);
-    else firstNotes = notes;
-  }
-  await client.dispose();
-});
-
-test("duplicate and concurrent HTTP interception is idempotent", async () => {
-  const host = await harness({ plugins: [ChatBrevity, FileTools] });
-  const [first, concurrent] = await Promise.all([host.http([user()]), host.http([user()])]);
-  expect(concurrent.body).toEqual(first.body);
-  const event = {
-    sessionID: "session",
-    model: anthropic,
-    kind: "primary",
-    request: new Request("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      body: JSON.stringify({ ...first.body, model: anthropic.id }),
-      headers: first.headers,
-    }),
-  };
-  await host.dispatch("http.request", event);
-  expect(await event.request.json()).toEqual({ ...first.body, model: anthropic.id });
-});
-
-test("native reminders preserve images and failed tool results", async () => {
+test("concurrent requests keep every sent reminder", async () => {
   const host = await harness();
-  const image = {
-    role: "user",
-    content: [{ type: "image", source: { type: "url", url: "image" } }],
-  };
-  const failure = {
-    role: "user",
-    content: [{ type: "tool_result", tool_use_id: "read_1", is_error: true, content: "Denied" }],
-  };
-  const first = await host.http([image]);
-  const next = await host.http([image, call(), failure]);
-  expect(next.body.messages).toEqual([
-    image,
-    first.body.messages[1],
-    call(),
-    failure,
-    first.body.messages[1],
-  ]);
+  const prompts = [user("One"), user("Two")];
+  const sent = await Promise.all(prompts.map((prompt) => host.context([prompt])));
+  const restarted = await harness({ store: host.store, text: "Changed later" });
+  for (const [index, prompt] of prompts.entries()) {
+    expect(await restarted.context([prompt])).toEqual(sent[index]);
+  }
 });
 
-test("fallback text survives restart and changes only at new boundaries", async () => {
+test("reminder text survives restart and changes only at new boundaries", async () => {
   const host = await harness();
   const initial = await host.context([user()]);
   const restarted = await harness({ store: host.store, text: "New wording" });
@@ -434,7 +166,7 @@ test("fallback text survives restart and changes only at new boundaries", async 
   expect(next.at(-1)?.content.at(-1)).toEqual({ type: "text", text: "New wording" });
 });
 
-test("fallback preserves trailing system updates", async () => {
+test("trailing system updates stay unchanged", async () => {
   const host = await harness();
   const update = { role: "system", content: [{ type: "text", text: "Effort changed" }] };
   const messages = await host.context([user(), update]);
@@ -442,23 +174,11 @@ test("fallback preserves trailing system updates", async () => {
   expect(messages[1]).toEqual(update);
 });
 
-test("corrupt history and malformed payloads leave requests unchanged", async () => {
+test("corrupt history leaves requests unchanged", async () => {
   const host = await harness();
-  await host.http([user()]);
+  await host.context([user()]);
   for (const key of host.store.keys()) host.store.set(key, { version: 999, entries: {} });
-  await expect(host.http([user()])).rejects.toThrow("Invalid reminder history");
-  for (const payload of [
-    null,
-    { model: "unsupported" },
-    { model: anthropic.id, messages: [null] },
-  ]) {
-    const request = new Request("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    const event = { sessionID: "new-session", model: anthropic, kind: "primary", request };
-    await expect(host.dispatch("http.request", event)).rejects.toThrow();
-    expect(event.request).toBe(request);
-    expect(await request.json()).toEqual(payload);
-  }
+  const event = { sessionID: "session", model: claude, messages: [user()] };
+  await expect(host.dispatch("context", event)).rejects.toThrow("Invalid reminder history");
+  expect(event.messages).toEqual([user()]);
 });

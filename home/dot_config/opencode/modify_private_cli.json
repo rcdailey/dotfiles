@@ -9,10 +9,14 @@ import sys
 
 MANAGED = {
     "$schema": "https://opencode.ai/v2/cli.json",
-    # The reviewer's status line; opencode.jsonc registers its server half.
+    # The reviewer's status line; opencode.jsonc registers its server half and explains the pin.
     "plugins": [
         "./herdr-opencode",
-        {"package": "opencode-permission-reviewer@latest", "options": {}},
+        {
+            "package": "github:rcdailey/opencode-permission-reviewer"
+            "#b9f9bea07ab2c3d34e5da8dad5e7788b142ac4f5",
+            "options": {},
+        },
     ],
     "attention": {"notifications": False, "sound": True, "volume": 0.2},
     "diffs": {"view": "unified"},

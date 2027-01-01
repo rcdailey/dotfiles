@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
-import { injectReminders, wrap } from "../lib/system-reminder.ts";
+import { injectReminders, isClaude, wrap } from "../lib/system-reminder.ts";
 
-// Anthropic models drift to shell reads and scripted edits, which bypass the edit tool's
+// Claude models drift to shell reads and scripted edits, which bypass the edit tool's
 // exact-match check, formatters, and diffs. Subagents read most files, so they get it too.
 //
 // File Reads in the global AGENTS.md owns the reading rule. It is repeated here because
@@ -16,13 +16,11 @@ const REMINDER = wrap(
   ].join(" "),
 );
 
-/** File-tool guidance for Anthropic requests in both primary and child sessions. */
+/** File-tool guidance for Claude requests in both primary and child sessions. */
 export const FileTools = {
   id: "local.file-tools",
   setup: (ctx) =>
-    injectReminders(ctx, {
-      text: (model) => (model.providerID === "anthropic" ? REMINDER : undefined),
-    }),
+    injectReminders(ctx, { text: (model) => (isClaude(model) ? REMINDER : undefined) }),
 } satisfies Plugin.Plugin;
 
 export default FileTools;

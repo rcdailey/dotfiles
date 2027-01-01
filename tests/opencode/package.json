@@ -2,7 +2,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@opencode/ai": "latest",
     "@opencode/plugin": "latest",
     "@opentui/core": "latest",
     "@types/bun": "latest",
