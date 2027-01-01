@@ -973,7 +973,10 @@ def command_usage(connection: sqlite3.Connection, args: argparse.Namespace) -> N
                json_extract(m.data, '$.model') AS model,
                json_extract(m.data, '$.tokens') AS tokens,
                json_extract(m.data, '$.cost') AS cost,
-               json_extract(m.data, '$.reason') AS reason
+               json_extract(m.data, '$.reason') AS reason,
+               json_extract(m.data, '$.time.firstToken') - m.time_created AS first_token_ms,
+               json_extract(m.data, '$.time.streamed') - m.time_created AS streamed_ms,
+               json_extract(m.data, '$.time.completed') - m.time_created AS completed_ms
         FROM session_message m JOIN session_v2 s ON s.id = m.session_id
         {where(clauses)}
         ORDER BY m.time_created DESC LIMIT ?
@@ -999,6 +1002,9 @@ def command_usage(connection: sqlite3.Connection, args: argparse.Namespace) -> N
             "cache_read": cache.get("read", 0),
             "cache_write": cache.get("write", 0),
             "cost": row["cost"],
+            "first_token_ms": row["first_token_ms"],
+            "streamed_ms": row["streamed_ms"],
+            "completed_ms": row["completed_ms"],
         }
         if args.json:
             print(json.dumps(record, ensure_ascii=False))
@@ -1900,7 +1906,9 @@ def parse_args() -> argparse.Namespace:
             "is in + read + write. History a fork copied from its parent is not repeated. "
             "From OpenCode 2.4.4 (2026-12-02) on, token counts are scaled to the context size "
             "the provider reports, so they can differ from billed tokens; cost stays the "
-            "billed amount. Compare token counts across that date with care."
+            "billed amount. Compare token counts across that date with care. --json adds "
+            "milliseconds from the start of the step to its first output token, the end of the "
+            "response stream, and completion including tool calls; null when not recorded."
         ),
     )
     usage.add_argument("session", nargs="?", help="only this session (ID or slug)")
