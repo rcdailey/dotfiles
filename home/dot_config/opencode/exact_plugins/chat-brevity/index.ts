@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin";
-import { injectReminders, isClaude, wrap } from "../lib/system-reminder.ts";
+import { injectReminders, wrap } from "../lib/system-reminder.ts";
 
 // Subagents do not chat with the user, so only primary sessions receive this guidance.
 // Source fragments join with spaces to avoid reproducing source line wrapping at runtime.
@@ -15,7 +15,7 @@ const CALIBRATION = [
 ].join(" ");
 
 // Each model family errs in one direction from that aim.
-const CLAUDE_LENGTH = [
+const ANTHROPIC_LENGTH = [
   "You tend to pad. The first sentence answers; then only the key reason and what the user needs",
   "to act. Mention process only as evidence, in one clause. No closing recap.",
 ].join(" ");
@@ -32,12 +32,17 @@ const CLOSING = [
   "block nothing, or report a milestone. Do not invent a next step after completion.",
 ].join(" ");
 
+// Reinforcing CLOSING at every tool result can encourage premature stops. The underlying rule
+// remains in the agent instructions when a native turn-start reminder expires.
 /** Primary-session chat guidance; wording follows the model used for each request. */
 export const ChatBrevity = {
   id: "local.chat-brevity",
   setup: (ctx) =>
     injectReminders(ctx, {
-      text: (model) => wrap(CALIBRATION, isClaude(model) ? CLAUDE_LENGTH : DEFAULT_LENGTH, CLOSING),
+      text: (model, phase) => {
+        const length = model.providerID === "anthropic" ? ANTHROPIC_LENGTH : DEFAULT_LENGTH;
+        return phase === "turn" ? wrap(CALIBRATION, length, CLOSING) : wrap(CALIBRATION, length);
+      },
       primaryOnly: true,
     }),
 } satisfies Plugin.Plugin;

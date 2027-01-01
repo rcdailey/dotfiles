@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 
-# chezmoi modify_ script: the CodexBar app also writes config.json (Settings changes), so merge the
-# managed provider keys into the live file instead of replacing it. Managed keys win on every apply;
-# CodexBar owns all other keys.
+# chezmoi modify_ script: the CodexBar app and the OpenCode codexbar-token plugin also write
+# config.json (token accounts, Settings changes), so merge the managed provider keys into the live
+# file instead of replacing it. Managed keys win on every apply; CodexBar owns all other keys.
 
 import json
 import sys
@@ -31,23 +31,6 @@ for managed in MANAGED_PROVIDERS:
         by_id[managed["id"]].update(managed)
     else:
         providers.append(dict(managed))
-
-# A removed OpenCode plugin stored its access token in this account. The token no longer renews, and
-# CodexBar prefers it over Claude Code's login. Delete this block once every machine has applied it.
-STALE_ACCOUNT = "5A0C9E1B-7F3D-4C2A-9B8E-0D6C0DEBA12C"
-for provider in providers:
-    saved = provider.get("tokenAccounts") or {}
-    accounts = saved.get("accounts", [])
-    kept = [account for account in accounts if account["id"].upper() != STALE_ACCOUNT]
-    if len(kept) == len(accounts):
-        continue
-    if kept:
-        active = saved.get("activeIndex", 0)
-        selected = accounts[active] if 0 <= active < len(accounts) else None
-        index = kept.index(selected) if selected in kept else 0
-        provider["tokenAccounts"] = {**saved, "accounts": kept, "activeIndex": index}
-    else:
-        del provider["tokenAccounts"]
 
 json.dump(config, sys.stdout, indent=2, ensure_ascii=False)
 sys.stdout.write("\n")

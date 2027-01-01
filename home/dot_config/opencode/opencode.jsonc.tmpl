@@ -5,6 +5,8 @@
   "default_agent": "build",
   "compaction": { "auto": true },
   "experimental": {
+    // The codexbar-token plugin feeds CodexBar only while a location is loaded; if CodexBar shows
+    // expired Claude tokens after idle periods, revisit this (false never unloads)
     "location_idle_timeout": "2 hours",
   },
   "policies": [
@@ -70,35 +72,31 @@
     },
   },
   "plugins": [
-    // Decides `ask` results before they prompt; permission-reviewer.jsonc sets its model. This is
-    // 2.6.1 plus a fix that gives reviews on claude-agent models their safety instructions; return
-    // to opencode-permission-reviewer@latest once a release has it. cli.json loads the same build.
-    {
-      "package": "github:rcdailey/opencode-permission-reviewer#b9f9bea07ab2c3d34e5da8dad5e7788b142ac4f5",
-      "options": {},
-    },
+{{- if eq .opencodeProvider "anthropic" }}
+    // The next tag is the OpenCode V2 release line; latest is V1 and does not load in V2
+    "@ex-machina/opencode-anthropic-auth@next",
+{{- end }}
+    // Decides `ask` results before they prompt; permission-reviewer.jsonc sets its model
+    { "package": "opencode-permission-reviewer@latest", "options": {} },
   ],
   // A provider block forces that provider into the model picker, even without credentials,
   // so only the selected provider may have one.
   "providers": {
 {{- if eq .opencodeProvider "anthropic" }}
-    "claude-agent": {
+    "anthropic": {
       "settings": {
+        // Disable hard timeout; extended thinking can exceed the 300s default
+        "timeout": false,
         // Abort on genuine SSE stalls (Anthropic backend issue); triggers retry
         "chunkTimeout": 60000,
       },
       "models": {
         // Limits the effort levels the variant picker and cycle key offer. Every level
-        // virtual-models.jsonc.tmpl assigns to this model must stay in the list. OpenCode cannot
-        // build these from `reasoning.effort` for this provider: `reasoning` clears the built-in
-        // levels and `variants` adds back the wanted ones.
-        "opus": {
-          "capabilities": { "reasoning": { "supported": true } },
-          "variants": [
-            { "id": "medium", "settings": { "effort": "medium" } },
-            { "id": "high", "settings": { "effort": "high" } },
-            { "id": "xhigh", "settings": { "effort": "xhigh" } },
-          ],
+        // virtual-models.jsonc.tmpl assigns to this model must stay in the list.
+        "claude-opus-5-6": {
+          "capabilities": {
+            "reasoning": { "supported": true, "effort": ["medium", "high", "xhigh"] },
+          },
         },
       },
     },

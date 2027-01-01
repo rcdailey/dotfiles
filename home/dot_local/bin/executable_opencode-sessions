@@ -1923,8 +1923,8 @@ def parse_args() -> argparse.Namespace:
         help="show which local reminder plugins reached each session",
         description=(
             "Reads the journals the local reminder plugins keep per session and model. 'sent' "
-            "counts boundaries (user messages, and in older sessions tool-result batches) that "
-            "received reminder text; 'omitted' counts boundaries the plugin chose to skip. Only prompted "
+            "counts boundaries (user messages or tool-result batches) that received reminder "
+            "text; 'omitted' counts boundaries the plugin chose to skip. Only prompted "
             "sessions are listed; 'no reminder journal' means no plugin recorded a boundary."
         ),
     )

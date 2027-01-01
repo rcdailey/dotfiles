@@ -21,7 +21,6 @@ disable = [
   # pulls every local docker image, including pinned versions and test tags
   "containers",
   # managed by mise; self-update fails on mise-installed binary
-  "claude_code",
   "uv",
   # python is mise-managed; user-site pip upgrade is pointless
   "pip3",
@@ -36,6 +35,7 @@ disable = [
   # transaction by installing the RPM directly
   "tailscale",
   # not used; skip reinstalling or updating them if a copy is left behind
+  "claude_code",
   "claude_code_plugins",
   "codex",
 {{- if eq .chezmoi.os "darwin" }}
