@@ -67,11 +67,6 @@ Before editing, trace the affected flow and inspect relevant callers.
 - For current library or framework APIs, MUST use `ctx7` first. Run `ctx7 library <name> <query>` to
   resolve a library ID, then `ctx7 docs <library-id> <query>` for the relevant API. Use official
   sources when Context7 lacks coverage.
-- Before designing, changing, or reviewing behavior that a published standard governs (protocol,
-  data format, algorithm), MUST read the relevant sections of its current specification, plus the
-  vendor's reference when a specific implementation is involved. Take limits, validation, and error
-  handling from them, not from memory or typical values. Where they leave something open, accept
-  what they allow, and justify any stricter rule in a comment that cites the section.
 - Keep PR descriptions high-level, focused on the change. Fill the repository's PR template when one
   exists, dropping its guidance comments and empty optional sections. Describe every commit against
   the PR's base branch (`git diff <base>...HEAD`), not only this session's work; state only what the

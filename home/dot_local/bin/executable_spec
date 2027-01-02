@@ -1,0 +1,856 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["html2text>=2025.4.15", "lxml>=6"]
+# ///
+"""Read the exact wording of published standards, a passage at a time.
+
+Written for agents, so output is the document's own text plus the few lines needed to judge and
+extend it. The default answer is small; each wider read is a separate, explicit request.
+"""
+
+import argparse
+import gzip
+import hashlib
+import http.client
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import html2text
+from lxml import etree
+from lxml import html as lxml_html
+
+CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "spec"
+RFC_TEXT_URL = "https://www.rfc-editor.org/rfc/rfc{}.txt"
+RFC_INDEX_URL = "https://www.rfc-editor.org/rfc-index.xml"
+DRAFT_TEXT_URL = "https://www.ietf.org/archive/id/{}.txt"
+RFC_HOSTS = {"rfc-editor.org", "datatracker.ietf.org", "ietf.org", "tools.ietf.org"}
+DAY_SECONDS = 86_400
+
+PASSAGE_CHARS = 1_200
+SECTION_CHARS = 6_000
+LISTED_SECTIONS = 10
+TITLED_UPDATES = 5  # some RFCs have dozens of updates, and every read prints this list
+
+READ_EPILOG = """\
+examples:
+  spec read 6749 "code string size"         passages containing the phrase
+  spec read 9110 "Retry-After|delay-seconds" -C 1
+  spec read 9110 "cache" --in 15.4          search one section and its subsections
+  spec read 6749 4.1.2                      one section; lists its subsections
+  spec read 6749 4.1 --full                 the section with all its subsections
+  spec read https://www.imsglobal.org/spec/lti/v1p3/ "deployment_id"
+
+QUERY is a case-insensitive regular expression. Line wrapping, backticks, and curly quotes in the
+document never prevent a match. Exit status is 1 when nothing matches, 2 on errors.
+"""
+
+
+class SpecError(Exception):
+    """A failure to report to the caller as one line."""
+
+
+# --- Fetching ---------------------------------------------------------------------------------
+
+
+@dataclass
+class Response:
+    url: str
+    content_type: str
+    body: bytes
+    charset: str
+
+
+def fetch(url: str) -> Response:
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "spec-cli", "Accept-Encoding": "gzip"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as reply:
+            body = reply.read()
+            if reply.headers.get("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
+            return Response(
+                url=reply.url,
+                content_type=reply.headers.get_content_type(),
+                body=body,
+                charset=reply.headers.get_content_charset() or "utf-8",
+            )
+    except urllib.error.HTTPError as error:
+        raise SpecError(f"{url} returned HTTP {error.code}") from error
+    except (OSError, EOFError, http.client.HTTPException) as error:
+        raise SpecError(f"could not fetch {url}: {error}") from error
+
+
+def cache_path(key: str) -> Path:
+    return CACHE_DIR / hashlib.sha256(key.encode()).hexdigest()
+
+
+def read_cache(key: str, max_age: float | None) -> str | None:
+    path = cache_path(key)
+    try:
+        if max_age is not None and time.time() - path.stat().st_mtime > max_age:
+            return None
+        return path.read_text()
+    except FileNotFoundError:
+        return None
+
+
+def write_cache(key: str, text: str) -> None:
+    """Replace the entry atomically, because agents run this command in parallel."""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=CACHE_DIR, delete=False) as file:
+        file.write(text)
+    Path(file.name).replace(cache_path(key))
+
+
+# --- RFC index --------------------------------------------------------------------------------
+
+
+@dataclass
+class Rfc:
+    number: int
+    title: str
+    status: str
+    date: str
+    obsoleted_by: list[int]
+    updated_by: list[int]
+    errata_url: str | None
+    keywords: str
+    abstract: str
+
+    def __str__(self) -> str:
+        return f"RFC {self.number} ({self.title})"
+
+
+def parse_index(xml: bytes) -> list[Rfc]:
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as error:
+        raise SpecError(f"could not parse {RFC_INDEX_URL}: {error}") from error
+    prefix = root.tag.removesuffix("rfc-index")
+
+    def texts(entry: ET.Element, path: str) -> list[str]:
+        steps = "/".join(prefix + step for step in path.split("/"))
+        return [" ".join("".join(node.itertext()).split()) for node in entry.iterfind(steps)]
+
+    def numbers(entry: ET.Element, path: str) -> list[int]:
+        ids = texts(entry, f"{path}/doc-id")
+        return [int(doc_id[3:]) for doc_id in ids if doc_id.startswith("RFC")]
+
+    return [
+        Rfc(
+            number=int(texts(entry, "doc-id")[0][3:]),
+            title=" ".join(texts(entry, "title")),
+            status=" ".join(texts(entry, "current-status")),
+            date=" ".join(texts(entry, "date/month") + texts(entry, "date/year")),
+            obsoleted_by=numbers(entry, "obsoleted-by"),
+            updated_by=numbers(entry, "updated-by"),
+            errata_url=next(iter(texts(entry, "errata-url")), None),
+            keywords=" ".join(texts(entry, "keywords/kw")),
+            abstract=" ".join(texts(entry, "abstract")),
+        )
+        for entry in root.iterfind(f"{prefix}rfc-entry")
+    ]
+
+
+def load_index() -> dict[int, Rfc]:
+    cached = read_cache(RFC_INDEX_URL, DAY_SECONDS)
+    if cached is None:
+        entries = parse_index(fetch(RFC_INDEX_URL).body)
+        write_cache(RFC_INDEX_URL, json.dumps([vars(rfc) for rfc in entries]))
+    else:
+        entries = [Rfc(**entry) for entry in json.loads(cached)]
+    return {rfc.number: rfc for rfc in entries}
+
+
+def current_replacements(rfc: Rfc, index: dict[int, Rfc]) -> list[Rfc]:
+    """Follow replacements to the documents nothing has replaced; 2616 leads to 9110, not 7231."""
+    current: dict[int, Rfc] = {}
+    seen = {rfc.number}
+    pending = list(rfc.obsoleted_by)
+    while pending:
+        number = pending.pop(0)
+        if number in seen or number not in index:
+            continue
+        seen.add(number)
+        replacement = index[number]
+        if replacement.obsoleted_by:
+            pending += replacement.obsoleted_by
+        else:
+            current[number] = replacement
+    return [current[number] for number in sorted(current)]
+
+
+def rfc_status(number: int) -> str:
+    try:
+        index = load_index()
+    except SpecError as error:
+        return f"RFC {number}\nWARNING: replacement status unknown; {error}"
+    rfc = index.get(number)
+    if rfc is None:
+        return f"RFC {number}\nWARNING: replacement status unknown; not in the RFC index"
+    lines = [f"RFC {number}: {rfc.title} ({rfc.status}, {rfc.date}) {RFC_TEXT_URL.format(number)}"]
+    if rfc.obsoleted_by:
+        replacements = ", ".join(map(str, current_replacements(rfc, index)))
+        lines.append(f"WARNING: REPLACED. Current: {replacements}")
+    if rfc.updated_by:
+        titled = len(rfc.updated_by) <= TITLED_UPDATES
+        updates = ", ".join(
+            str(index[n]) if titled and n in index else f"RFC {n}" for n in rfc.updated_by
+        )
+        lines.append(f"WARNING: UPDATED BY {updates}")
+    if rfc.errata_url:
+        lines.append(f"Errata reported: {rfc.errata_url}")
+    return "\n".join(lines)
+
+
+# --- Documents --------------------------------------------------------------------------------
+
+
+@dataclass
+class Section:
+    number: str
+    title: str
+    level: int
+    blocks: list[str] = field(default_factory=list)
+    anchors: list[str] = field(default_factory=list)  # URL fragments that lead here
+
+    @property
+    def heading(self) -> str:
+        return f"{self.number}. {self.title}" if self.number else self.title
+
+    @property
+    def size(self) -> int:
+        return sum(map(len, self.blocks))
+
+
+@dataclass
+class Document:
+    status: str
+    sections: list[Section]
+
+    def subtree(self, section: Section) -> list[Section]:
+        start = next(i for i, other in enumerate(self.sections) if other is section)
+        members = [section]
+        for other in self.sections[start + 1 :]:
+            if section.number and other.number:
+                inside = other.number.startswith(f"{section.number}.")
+            else:
+                inside = other.level > section.level
+            if not inside:
+                break
+            members.append(other)
+        return members
+
+    def size(self, section: Section) -> int:
+        return sum(member.size for member in self.subtree(section))
+
+    def find_section(self, name: str) -> Section | None:
+        """Find a section by number ("4.1.2", "A.1") or by exact title."""
+        number = re.sub(r"^(§|section\b|appendix\b)\s*", "", name.strip(), flags=re.I).rstrip(".")
+        matches = [
+            section
+            for section in self.sections
+            if (section.number and section.number.lower() == number.lower())
+            or normalize(section.title).lower() == normalize(name).lower()
+        ]
+        # A numbered list item can look like a heading; the real section holds more text.
+        return max(matches, key=self.size, default=None)
+
+    def outline(self) -> list[Section]:
+        """Return the top-level sections, which not every document marks with its top heading tag."""
+        named = [section for section in self.sections if section.title]
+        chapters = {id(s): s.level for s in named if s.number and "." not in s.number}
+        levels = Counter(section.level for section in named)
+        repeated = (level for level, count in levels.items() if count > 1)
+        top = min(chapters.values(), default=min(repeated, default=1))
+        return [s for s in named if id(s) in chapters or (not s.number and s.level == top)]
+
+
+HEADING_NUMBER = re.compile(
+    r"^(?:§\s*)?(?:(?P<number>\d+(?:\.\d+)*|[A-Z](?:\.\d+)+)\.?"
+    r"|(?:Appendix\s+)(?P<appendix>[A-Z](?:\.\d+)*)[.:]?|(?P<letter>[A-Z])\.)\s+(?P<title>\S.*)$"
+)
+CONTENTS_TITLES = {"table of contents", "contents"}
+
+
+def make_section(heading: str, level: int | None) -> Section:
+    """Split a heading into number and title; numbering depth beats the heading tag's level."""
+    match = HEADING_NUMBER.match(heading)
+    if not match:
+        return Section("", heading, level or 1)
+    number = match["number"] or match["appendix"] or match["letter"]
+    return Section(number, match["title"], level or number.count(".") + 1)
+
+
+def without_contents(sections: list[Section]) -> list[Section]:
+    return [s for s in sections if s.title.lower().rstrip(".:") not in CONTENTS_TITLES]
+
+
+# A printed page's footer, form feed, and running header, with the blank lines around them
+PAGE_BREAK = re.compile(
+    r"(?P<end>\S)\s*\n[^\n]*\[Page\s+\w+\][ \t]*\n\s*?\f?"
+    r"(?:\n?[^\n]*\S[^\n]*\d{4}[ \t]*\n)?(?:[ \t]*\n)*(?P<indent>[ \t]*)"
+)
+CONTENTS_ENTRY = re.compile(r"(\.\s?){4,}|\s{2,}\d+$")
+
+
+def join_pages(match: re.Match[str]) -> str:
+    """Rejoin a paragraph split across printed pages, unless a sentence or heading starts there."""
+    same_paragraph = match["indent"] and match["end"] not in ".:;"
+    return match["end"] + ("\n" if same_paragraph else "\n\n") + match["indent"]
+
+
+def parse_plain_text(text: str) -> list[Section]:
+    """Parse the RFC text layout: headings start in the first column, body text is indented."""
+    text = PAGE_BREAK.sub(join_pages, text.replace("\r\n", "\n"))
+    sections = [Section("", "", 1)]
+    for block in re.split(r"\n[ \t\f]*\n\s*?(?=[^\n]*\S)", text):
+        block = block.strip("\n\f")
+        if not block.strip():
+            continue
+        heading, rest = split_plain_heading(block)
+        if heading:
+            sections.append(make_section(heading, None))
+        if rest.strip():
+            sections[-1].blocks.append(dedent(rest))
+    return without_contents(sections)
+
+
+def split_plain_heading(block: str) -> tuple[str | None, str]:
+    first, _, rest = block.partition("\n")
+    if first[:1].isspace() or CONTENTS_ENTRY.search(first):
+        return None, block
+    if HEADING_NUMBER.match(first):
+        # A long title wraps onto lines aligned with its first word.
+        title_column = len(first) - len(first.split(None, 1)[1])
+        while rest and len(rest) - len(rest.lstrip(" ")) == title_column > 3:
+            line, _, rest = rest.partition("\n")
+            first = f"{first} {line.strip()}"
+        return " ".join(first.split()), rest
+    if not rest and len(first) < 60 and first[0].isupper() and first[-1] not in ".:;,":
+        return first.strip(), ""
+    return None, block
+
+
+def dedent(block: str) -> str:
+    lines = [line.rstrip() for line in block.strip("\n").split("\n")]
+    margin = min(len(line) - len(line.lstrip()) for line in lines if line)
+    return "\n".join(line[margin:] for line in lines)
+
+
+# Private-use stand-ins for the document's own characters that Markdown also uses, so that after
+# conversion every backslash is an escape html2text added and every leading # is a heading.
+STAND_INS = str.maketrans({"\\": "\ue000", "#": "\ue001"})
+ORIGINALS = str.maketrans({"\\": None, "\ue000": "\\", "\ue001": "#", "\u00a0": " "})
+HEADING_MARK = re.compile("\ue002(\\d+)\ue003")
+HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+# Plain text has no raised or lowered characters: without a sign, 2 to the power 53 reads as 253.
+SCRIPT_SIGNS = {
+    "//sup | //msup/*[2] | //msubsup/*[3]": "^",
+    "//sub | //msub/*[2] | //msubsup/*[2]": "_",
+    "//mfrac/*[2]": "/",
+}
+
+
+def parse_html(tree: lxml_html.HtmlElement) -> list[Section]:
+    for element in tree.xpath("//nav | //footer | //script | //style"):
+        element.drop_tree()
+    for element in tree.iter():
+        if isinstance(element.tag, str):
+            element.text = element.text and element.text.translate(STAND_INS)
+        element.tail = element.tail and element.tail.translate(STAND_INS)
+    for path, sign in SCRIPT_SIGNS.items():
+        for element in tree.xpath(path):
+            add_script_sign(element, sign)
+    anchors = mark_headings(tree)
+
+    converter = html2text.HTML2Text(bodywidth=0)
+    converter.ignore_links = True
+    converter.ignore_images = True
+    converter.ignore_emphasis = True  # markers inside a phrase would alter the quoted wording
+    markdown = converter.handle(lxml_html.tostring(tree, encoding="unicode"))
+    sections = [Section("", "", 1, anchors=anchors[0])]
+    for block in re.split(r"\n\s*\n", markdown):
+        for part in re.split(r"(?m)^(#{1,6} .*)$", block):
+            text = HEADING_MARK.sub("", part).translate(ORIGINALS)
+            if heading := re.match(r"(#{1,6}) ", part):
+                title = text[heading.end() :].replace("¶", "").strip(" §")
+                sections.append(make_section(title, len(heading[1])))
+            elif text.strip() and text.strip() != "* * *":  # a horizontal rule
+                sections[-1].blocks.append(text.strip("\n").rstrip())
+            for mark in HEADING_MARK.finditer(part):
+                sections[-1].anchors += anchors[int(mark[1])]
+    return without_contents(sections)
+
+
+def add_script_sign(element: lxml_html.HtmlElement, sign: str) -> None:
+    text = element.text_content().strip()
+    if not text:
+        return
+    grouped = not re.fullmatch(r"[-+−]?\w+|\[.*\]|\(.*\)", text)
+    element.text = f"{sign}{'(' * grouped}{(element.text or '').lstrip()}"
+    if grouped:
+        closing = element.makeelement("span")
+        closing.text = ")"
+        element.append(closing)
+
+
+def mark_headings(tree: lxml_html.HtmlElement) -> list[list[str]]:
+    """Number each heading in its text, and return the element ids that lead to each number.
+
+    Number 0 stands for the text before the first heading. An id directly before a heading, or on
+    an element that starts with one, belongs to that heading; any other id belongs to the heading
+    above it.
+    """
+    anchors: list[list[str]] = [[]]
+    headings = []
+    pending: list[str] = []
+    for event, element in etree.iterwalk(tree, events=("start", "end")):
+        if event == "start":
+            if element.tag in HEADING_TAGS:
+                headings.append(element)
+                anchors.append([])
+            names = [element.get("id"), element.get("name") if element.tag == "a" else None]
+            pending += [name for name in names if name]
+            # A link within the page, such as "back to contents", can sit between id and heading.
+            internal_link = (element.get("href") or "").startswith("#")
+            is_content = bool((element.text or "").strip()) and not internal_link
+        else:
+            is_content = bool((element.tail or "").strip())
+        if is_content or element.tag in HEADING_TAGS:
+            anchors[-1] += pending
+            pending = []
+    anchors[-1] += pending
+    for number, heading in enumerate(headings, start=1):
+        heading.text = f"\ue002{number}\ue003{heading.text or ''}"
+    return anchors
+
+
+def latest_version_url(tree: lxml_html.HtmlElement, base_url: str) -> str | None:
+    """Return the target of the document's own "Latest version" link, a common front-matter row."""
+    for element in tree.iter("td", "th", "dt", "p", "span", "b", "strong"):
+        if not re.match(r"\s*latest\s+(\w+\s+)?version\b", element.text_content(), re.I):
+            continue
+        for link in element.xpath("(.//a[@href] | following::a[@href])[1]"):
+            return urllib.parse.urljoin(base_url, link.get("href"))
+    return None
+
+
+def is_html(response: Response) -> bool:
+    return response.content_type in {"text/html", "application/xhtml+xml"}
+
+
+def parse_tree(response: Response) -> lxml_html.HtmlElement:
+    parser = lxml_html.HTMLParser(encoding=response.charset)
+    try:
+        return lxml_html.fromstring(response.body, parser=parser)
+    except (etree.ParserError, LookupError) as error:
+        raise SpecError(f"could not parse {response.url}: {error}") from error
+
+
+def page_title(tree: lxml_html.HtmlElement) -> str:
+    return " ".join((tree.findtext(".//title") or "").split())
+
+
+def same_page(first: str, second: str) -> bool:
+    def key(url: str) -> tuple[str, str]:
+        parts = urllib.parse.urlsplit(url)
+        return parts.netloc.removeprefix("www."), parts.path.rstrip("/")
+
+    return key(first) == key(second)
+
+
+def web_status(title: str, url: str, latest: str | None) -> str:
+    status = "Replacement status unknown"
+    if latest is None:
+        return f"{title}\n{status}: spec can check it only for RFCs."
+    try:
+        target = fetch(latest)
+        target_title = page_title(parse_tree(target)) if is_html(target) else None
+    except SpecError as error:
+        return f"{title}\n{status}: {error}"
+    if same_page(target.url, url) or target_title == title:
+        return f'{title}\n{status}, but its own "Latest version" link opens this document.'
+    target_name = f"{target_title} ({target.url})" if target_title else target.url
+    return f'{title}\nWARNING: its "Latest version" link opens a different page: {target_name}'
+
+
+def load_rfc(number: int) -> Document:
+    url = RFC_TEXT_URL.format(number)
+    text = read_cache(url, None)  # a published RFC's text never changes
+    if text is None:
+        response = fetch(url)
+        text = response.body.decode(response.charset, errors="replace").lstrip("\ufeff")
+        write_cache(url, text)
+    return Document(rfc_status(number), parse_plain_text(text))
+
+
+def load_web(url: str) -> Document:
+    cached = read_cache(url, DAY_SECONDS)
+    if cached is not None:
+        data = json.loads(cached)
+        return Document(data["status"], [Section(**section) for section in data["sections"]])
+    response = fetch(url)
+    if response.content_type == "text/plain":
+        text = response.body.decode(response.charset, errors="replace")
+        document = Document(web_status(url, response.url, None), parse_plain_text(text))
+    elif is_html(response):
+        tree = parse_tree(response)
+        latest = latest_version_url(tree, response.url)
+        status = web_status(page_title(tree) or url, response.url, latest)
+        document = Document(status, parse_html(tree))
+    else:
+        raise SpecError(f"{url} is {response.content_type}; spec reads only HTML and plain text")
+    sections = [vars(section) for section in document.sections]
+    write_cache(url, json.dumps({"status": document.status, "sections": sections}))
+    return document
+
+
+def parse_source(source: str) -> tuple[int | str, str | None]:
+    """Return an RFC number or a URL, and the section its fragment names, if any."""
+    if match := re.fullmatch(r"(?:rfc)?[\s-]*0*(\d+)", source.strip(), re.I):
+        return int(match[1]), None
+    parts = urllib.parse.urlsplit(source)
+    if parts.scheme not in {"http", "https"}:
+        raise SpecError(f"{source!r} is neither an RFC number, such as 6749, nor an http(s) URL")
+    url = urllib.parse.urldefrag(source).url
+    fragment = urllib.parse.unquote(parts.fragment) or None
+    if (parts.hostname or "").removeprefix("www.") not in RFC_HOSTS or "/errata/" in parts.path:
+        return url, fragment
+    if match := re.search(r"/rfc0*(\d+)(\.\w+)?/?$", parts.path, re.I):
+        return int(match[1]), fragment
+    if match := re.search(r"/(draft-[\w-]+-\d\d)(\.\w+)?/?$", parts.path):
+        return DRAFT_TEXT_URL.format(match[1]), fragment  # Datatracker's page has no headings
+    return url, fragment
+
+
+def find_fragment(document: Document, fragment: str) -> Section | None:
+    """Resolve an element id, or the number or title slug that RFC Editor fragments hold."""
+    for section in document.sections:
+        if fragment in section.anchors:
+            return section
+    slug = fragment.removeprefix("name-").lower()
+    for section in document.sections:
+        if re.sub(r"[^a-z0-9]+", "-", section.title.lower()).strip("-") == slug:
+            return section
+    return document.find_section(re.sub(r"^(section|appendix)-", "", fragment))
+
+
+# --- Searching --------------------------------------------------------------------------------
+
+
+def normalize(text: str) -> str:
+    """Remove the differences between a remembered phrase and the document's typesetting."""
+    text = re.sub(r"(?<=\w)-\n\s*(?=\w)", "-", text)
+    text = text.translate(str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "`": None}))
+    return " ".join(text.split())
+
+
+def compile_query(query: str) -> list[re.Pattern[str]]:
+    """Return the patterns to try in order: as a regular expression, then as literal text."""
+    query = normalize(query)
+    literal = re.compile(re.escape(query), re.I)
+    try:
+        return [re.compile(query, re.I), literal]
+    except re.error:
+        return [literal]
+
+
+@dataclass
+class Match:
+    section: Section
+    block: int | None  # None when the section's heading matched
+
+
+def search(sections: list[Section], pattern: re.Pattern[str]) -> list[Match]:
+    headings = [Match(s, None) for s in sections if pattern.search(normalize(s.heading))]
+    bodies = [
+        Match(section, position)
+        for section in sections
+        for position, block in enumerate(section.blocks)
+        if pattern.search(normalize(block))
+    ]
+    return headings + bodies
+
+
+def words_pattern(query: str) -> re.Pattern[str] | None:
+    """Match text holding every word of any alternative, for a phrase remembered inexactly."""
+    alternatives = [re.findall(r"[\w-]{3,}", part) for part in query.split("|")]
+    if re.search(r"[\\\[\]{}*+?^$]", query) or not any(len(words) > 1 for words in alternatives):
+        return None
+    return re.compile(
+        "|".join(
+            "^" + "".join(rf"(?=.*\b{re.escape(word)})" for word in words)
+            for words in alternatives
+            if words
+        ),
+        re.I,
+    )
+
+
+def excerpt(block: str, pattern: re.Pattern[str]) -> str:
+    """Return the block, or only the lines around its first match when it is long."""
+    if len(block) <= PASSAGE_CHARS:
+        return block
+    lines = block.split("\n")
+    hit = next((i for i, line in enumerate(lines) if pattern.search(normalize(line))), None)
+    if hit is None:  # the match spans lines; find the line that completes it
+        ends = (i for i in range(len(lines)) if pattern.search(normalize("\n".join(lines[: i + 1]))))
+        hit = next(ends, 0)
+    if len(lines[hit]) > PASSAGE_CHARS:
+        # Normalizing shortens the line, so scale the position back to the original text.
+        line = normalize(lines[hit])
+        found = pattern.search(line)
+        position = found.start() * len(lines[hit]) // len(line) if found else 0
+        start = max(0, position - PASSAGE_CHARS // 2)
+        text = lines[hit][start : start + PASSAGE_CHARS]
+        before, after = start > 0, start + PASSAGE_CHARS < len(lines[hit])
+        return f"{'[...] ' * before}{text}{' [...]' * after}"
+    first = last = hit
+    size = len(lines[hit])
+    while True:
+        grown = False
+        for candidate in (last + 1, first - 1):
+            if not 0 <= candidate < len(lines) or size + len(lines[candidate]) > PASSAGE_CHARS:
+                continue
+            size += len(lines[candidate]) + 1
+            first, last = min(first, candidate), max(last, candidate)
+            grown = True
+        if not grown:
+            break
+    return "\n".join(
+        ["[...]"] * (first > 0) + lines[first : last + 1] + ["[...]"] * (last < len(lines) - 1)
+    )
+
+
+def passages(
+    matches: list[Match], pattern: re.Pattern[str], context: int
+) -> Iterator[tuple[Section, str]]:
+    shown: set[tuple[int, int]] = set()
+    for match in matches:
+        blocks = match.section.blocks
+        center = match.block or 0
+        chosen = [
+            position
+            for position in range(max(0, center - context), center + context + 1)
+            if position < len(blocks) and (id(match.section), position) not in shown
+        ]
+        shown.update((id(match.section), position) for position in chosen)
+        if chosen or match.block is None:
+            yield match.section, "\n\n".join(excerpt(blocks[p], pattern) for p in chosen)
+
+
+def print_search(sections: list[Section], args: argparse.Namespace) -> bool:
+    patterns = compile_query(args.query)
+    matches: list[Match] = []
+    for pattern in patterns:
+        if matches := search(sections, pattern):
+            break
+    else:
+        pattern = words_pattern(args.query)
+        if pattern is None or not (matches := search(sections, pattern)):
+            return False
+        print("\nNo exact match; these passages contain all the words.")
+
+    previous = None
+    for section, text in passages(matches[: args.limit], pattern, args.context):
+        if section is not previous:
+            print(f"\n## {section.heading or 'Front matter'} ({section.size} characters)")
+        if text:
+            print(f"\n{text}")
+        previous = section
+
+    rest = Counter(id(match.section) for match in matches[args.limit :])
+    if rest:
+        print(f"\n{rest.total()} more matches (-n {len(matches)} shows all):")
+        listed = [section for section in sections if id(section) in rest]
+        for section in sorted(listed, key=lambda s: -rest[id(s)])[:LISTED_SECTIONS]:
+            print(f"  {section.heading or 'Front matter'}: {rest[id(section)]}")
+        if len(listed) > LISTED_SECTIONS:
+            print(f"  and {len(listed) - LISTED_SECTIONS} more sections")
+    return True
+
+
+def section_end(text: str) -> int:
+    """Return where a default section read stops: after a paragraph, or a line if one is long."""
+    if len(text) <= SECTION_CHARS:
+        return len(text)
+    for boundary in ("\n\n", "\n"):
+        end = text.rfind(boundary, SECTION_CHARS // 2, SECTION_CHARS)
+        if end != -1:
+            return end
+    return SECTION_CHARS
+
+
+def print_section(document: Document, section: Section, full: bool) -> None:
+    subsections = document.subtree(section)[1:]
+    print(f"\n## {section.heading or 'Front matter'}")
+    text = "\n\n".join(section.blocks)
+    end = len(text) if full else section_end(text)
+    if text:
+        print(f"\n{text[:end]}")
+    if end < len(text):
+        print(f"\n[{len(text) - end} more characters in this section; --full prints them]")
+    if full:
+        for subsection in subsections:
+            print("\n" + "\n\n".join([f"## {subsection.heading}", *subsection.blocks]))
+    elif subsections:
+        print("\nSubsections (characters):")
+        print_outline(document, subsections)
+
+
+def print_outline(document: Document, sections: list[Section]) -> None:
+    for section in sections:
+        print(f"  {section.heading} ({document.size(section)})")
+
+
+# --- Commands ---------------------------------------------------------------------------------
+
+
+def read(args: argparse.Namespace) -> int:
+    source, fragment = parse_source(args.document)
+    document = load_rfc(source) if isinstance(source, int) else load_web(source)
+    if not any(section.blocks for section in document.sections):
+        raise SpecError(f"{args.document} has no readable text; it may need JavaScript")
+    print(document.status)
+
+    sections = document.sections
+    if args.within:
+        parent = document.find_section(args.within)
+        if parent is None:
+            raise SpecError(f"no section {args.within!r}; omit QUERY to list sections")
+        sections = document.subtree(parent)
+
+    if args.query:
+        # Only a number selects a whole section; a title is also a phrase, and a search costs less.
+        section = document.find_section(args.query)
+        if section and normalize(section.title).lower() != normalize(args.query).lower():
+            print_section(document, section, args.full)
+            return 0
+        if print_search(sections, args):
+            return 0
+        print(f"\nNo match for {args.query!r}. Omit QUERY to list sections.")
+        return 1
+
+    if args.within:
+        print_section(document, sections[0], args.full)
+        return 0
+    if fragment:
+        section = find_fragment(document, fragment)
+        if section is None:
+            print(f"\nNo section found for #{fragment}. Omit the fragment to list sections.")
+            return 1
+        print_section(document, section, args.full)
+        return 0
+    print("\nSections (characters, with subsections):")
+    print_outline(document, document.outline())
+    return 0
+
+
+def find(args: argparse.Namespace) -> int:
+    words = re.findall(r"[\w.-]+", " ".join(args.words).lower())
+    patterns = [re.compile(rf"\b{re.escape(word)}", re.I) for word in words]
+    index = load_index()
+
+    def score(rfc: Rfc) -> float:
+        total = 0
+        for pattern in patterns:
+            if pattern.search(rfc.title):
+                total += 4
+            elif pattern.search(rfc.keywords):
+                total += 3
+            elif pattern.search(rfc.abstract):
+                total += 1
+            else:
+                return 0
+        return total / 2 if rfc.obsoleted_by else total
+
+    scored = [(score(rfc), rfc.number, rfc) for rfc in index.values()]
+    ranked = [rfc for points, _, rfc in sorted(scored, reverse=True, key=lambda s: s[:2]) if points]
+    for rfc in ranked[: args.limit]:
+        replaced = ", ".join(f"RFC {r.number}" for r in current_replacements(rfc, index))
+        note = f"; REPLACED, current: {replaced}" if rfc.obsoleted_by else ""
+        print(f"RFC {rfc.number}: {rfc.title} ({rfc.status}, {rfc.date}{note})")
+    if len(ranked) > args.limit:
+        print(f"{len(ranked) - args.limit} more; add a word to narrow")
+    if not ranked:
+        print("No RFC contains all these words. Only RFCs are searched, not other standards.")
+        return 1
+    return 0
+
+
+def positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise ValueError
+    return number
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Read the exact wording of published standards, a passage at a time."
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    read_parser = commands.add_parser(
+        "read",
+        help="print matching passages, one section, or the section list of a standard",
+        description="Print matching passages, one section, or (without QUERY) the section list. "
+        "Always reports whether an RFC was replaced or updated.",
+        epilog=READ_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    read_parser.add_argument("document", help="RFC number, or URL of an HTML or text standard")
+    read_parser.add_argument("query", nargs="?", help="section number, or phrase to search for")
+    read_parser.add_argument(
+        "-C", "--context", type=int, default=0, help="paragraphs around each match (default: 0)"
+    )
+    read_parser.add_argument(
+        "-n", "--limit", type=positive, default=5, help="matches to print (default: 5)"
+    )
+    read_parser.add_argument(
+        "--in",
+        dest="within",
+        metavar="SECTION",
+        help="search only this section, by number or title; without QUERY, print it",
+    )
+    read_parser.add_argument(
+        "--full", action="store_true", help="print a section whole, with its subsections"
+    )
+    read_parser.set_defaults(run=read)
+
+    find_parser = commands.add_parser(
+        "find",
+        help="find an RFC by words in its title, keywords, or abstract",
+        description="List RFCs whose title, keywords, or abstract contain every word.",
+    )
+    find_parser.add_argument("words", nargs="+")
+    find_parser.add_argument(
+        "-n", "--limit", type=positive, default=8, help="RFCs to list (default: 8)"
+    )
+    find_parser.set_defaults(run=find)
+
+    args = parser.parse_args()
+    try:
+        return args.run(args)
+    except SpecError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

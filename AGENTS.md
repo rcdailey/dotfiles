@@ -90,6 +90,8 @@ under `~/.config/opencode/` do not have these prefixes.
 - OpenCode directory plugins: run `bun test home/dot_config/opencode/exact_plugins`.
 - Commit-msg hook: run `python -m unittest discover -s tests/commit` (requires rumdl, commitlint,
   and yq).
+- `spec` command: run `python -m unittest discover -s tests/spec` (requires uv and network access;
+  it reads real RFCs).
 - Document new root-suite commands here; project-owned commands belong in that project's guidance.
 
 **Commit messages:** Conventional Commits, enforced by commitlint (`commitlint.config.mjs`; `wip`

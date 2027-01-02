@@ -79,6 +79,19 @@ rg --hidden -g "!**/.git/**"    # include dot-directories
   matters (`--stat` first for large commits). MUST NOT base a historical claim on subject lines
   alone; bodies carry the rationale.
 
+## Published Standards
+
+- Before designing, changing, or reviewing behavior that a published standard governs (protocol,
+  data format, algorithm), MUST read the relevant sections of its specification, plus the vendor's
+  reference when a specific implementation is involved. Take limits, validation, and error handling
+  from them, not from memory or typical values. Where they leave something open, accept what they
+  allow, and justify any stricter rule in a comment that cites the section.
+- MUST take the wording from `spec read` (see `--help`), or from your fetch tool when you cannot run
+  `spec`; never from a summary. Start with a phrase, and widen only when the passage is not enough.
+- `spec find` locates RFCs by topic. Other publishers' standards need the document's URL.
+- Read the current version, unless the target implements, or its own specification cites, an older
+  one. When `spec` warns of updates, check them for changes to the sections you rely on.
+
 ## Remote Services
 
 - Before looping a command that calls a remote service, read its `--help` for a way to do the work
@@ -96,8 +109,8 @@ rg --hidden -g "!**/.git/**"    # include dot-directories
   local clones and use designated remote tools when no local clone exists and for third-party
   upstream state. The reviewer may inspect its assigned PR in task-owned local worktrees under its
   caller protocol.
-- Citations MUST be literal URLs fetched in the current session (via webfetch or a subagent's
-  designated fetch tool). No bracket indices, no placeholder references, no carry-forward from prior
-  turns or prior searches. If a URL was not fetched this session, the citation does not exist and
-  MUST be omitted. Search results and snippets are discovery only; they do not make linked URLs
-  citable. A missing citation beats an unverified one.
+- Citations MUST be literal URLs fetched in the current session (via webfetch, `spec`, or a
+  subagent's designated fetch tool). No bracket indices, no placeholder references, no carry-forward
+  from prior turns or prior searches. If a URL was not fetched this session, the citation does not
+  exist and MUST be omitted. Search results and snippets are discovery only; they do not make linked
+  URLs citable. A missing citation beats an unverified one.
