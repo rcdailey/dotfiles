@@ -204,6 +204,41 @@ def no_match_hint(terms: list[str]) -> str:
     return ""
 
 
+def note_edge_punctuation(terms: list[str]) -> None:
+    """Point out terms whose leading or trailing punctuation narrows what they match.
+
+    The punctuation is kept because it can be deliberate (.env, --flag, C++). The note goes to
+    stderr so --json output stays parseable.
+    """
+    for term in terms:
+        for alternative in term_alternatives(term):
+            bare = re.sub(r"^\W+|\W+$", "", alternative)
+            if bare and bare != alternative.strip():
+                print(
+                    f"note: '{alternative}' matches only with its punctuation; "
+                    f"use '{bare}' to match without it",
+                    file=sys.stderr,
+                )
+
+
+def skipped_session(args: argparse.Namespace) -> str | None:
+    """ID of the calling session when the shared session filters leave it out by default."""
+    if args.session_id or args.include_current:
+        return None
+    return os.environ.get("OPENCODE_SESSION_ID")
+
+
+def skipped_session_hint(args: argparse.Namespace) -> str:
+    if skipped_session(args):
+        return " The current session was skipped; add --include-current to cover it."
+    return ""
+
+
+def print_empty(message: str, args: argparse.Namespace) -> None:
+    """Report an empty result, on stderr with --json so stdout holds only JSON lines."""
+    print(message, file=sys.stderr if args.json else sys.stdout)
+
+
 def session_filters(args: argparse.Namespace, alias: str = "s") -> tuple[list[str], list]:
     """Translate the shared session filter options into SQL conditions and parameters."""
     clauses, params = [], []
@@ -227,9 +262,9 @@ def session_filters(args: argparse.Namespace, alias: str = "s") -> tuple[list[st
     if session_id:
         clauses.append(f"{alias}.id = ?")
         params.append(session_id)
-    elif not args.include_current and os.environ.get("OPENCODE_SESSION_ID"):
+    if skipped := skipped_session(args):
         clauses.append(f"{alias}.id != ?")
-        params.append(os.environ["OPENCODE_SESSION_ID"])
+        params.append(skipped)
     return clauses, params
 
 
@@ -504,7 +539,7 @@ def command_list(connection: sqlite3.Connection, args: argparse.Namespace) -> No
         children = f"  [{row['children']} children]" if row["children"] else ""
         print(session_line(row) + children)
     if not rows:
-        print("No sessions matched.")
+        print(f"No sessions matched.{skipped_session_hint(args)}")
 
 
 def command_search(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
@@ -539,6 +574,7 @@ def command_search(connection: sqlite3.Connection, args: argparse.Namespace) -> 
     hits: dict[str, list[str]] = {}
     totals: dict[str, int] = {}
     unlisted: set[str] = set()
+    note_edge_punctuation(args.terms)
     patterns = compile_terms(args.terms, args.substring)
     test = any if args.any else all
     for row, data in zip(rows, message_data(connection, rows)):
@@ -580,7 +616,8 @@ def command_search(connection: sqlite3.Connection, args: argparse.Namespace) -> 
         )
     if not hits:
         widen = "" if set(args.scopes) == set(SCOPES) else "; widen with --in all"
-        print(f"No messages matched in {','.join(args.scopes)}{widen}.{no_match_hint(args.terms)}")
+        hints = skipped_session_hint(args) + no_match_hint(args.terms)
+        print(f"No messages matched in {','.join(args.scopes)}{widen}.{hints}")
 
 
 CHILD_PREVIEW = 5
@@ -654,6 +691,7 @@ def command_show(connection: sqlite3.Connection, args: argparse.Namespace) -> No
     ).fetchall()
 
     messages: list[tuple[str, dict]] = []
+    note_edge_punctuation(args.grep or [])
     patterns = compile_terms(args.grep or [], args.substring)
     limit = None if args.full or not args.max_chars else args.max_chars
     summary_limit = None if args.full else 300
@@ -820,6 +858,7 @@ def tool_call_rows(connection: sqlite3.Connection, args: argparse.Namespace) -> 
 
 
 def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
+    note_edge_punctuation(args.match or [])
     patterns = compile_terms(args.match or [], substring=True)
     replay = PermissionReplay(connection) if args.permission else None
     shown = 0
@@ -884,7 +923,8 @@ def command_tools(connection: sqlite3.Connection, args: argparse.Namespace) -> N
         else:
             print(f"  {clip(one_line(output), args.width * 2)}")
     if not shown:
-        print(f"No tool calls matched.{no_match_hint(args.match or [])}")
+        hints = skipped_session_hint(args) + no_match_hint(args.match or [])
+        print_empty(f"No tool calls matched.{hints}", args)
 
 
 def command_replies(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
@@ -950,7 +990,7 @@ def command_replies(connection: sqlite3.Connection, args: argparse.Namespace) ->
         )
         print(text if args.full else f"  {clip(one_line(text), args.width * 2)}")
     if not replies:
-        print("No replies matched.")
+        print_empty(f"No replies matched.{skipped_session_hint(args)}", args)
 
 
 def command_usage(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
@@ -1016,7 +1056,7 @@ def command_usage(connection: sqlite3.Connection, args: argparse.Namespace) -> N
             f"write {record['cache_write']}  out {record['output']}"
         )
     if not rows:
-        print("No requests matched.")
+        print_empty(f"No requests matched.{skipped_session_hint(args)}", args)
 
 
 # The local reminder plugins (exact_plugins/lib/system-reminder.ts in the chezmoi source) journal
@@ -1063,7 +1103,7 @@ def command_reminders(connection: sqlite3.Connection, args: argparse.Namespace) 
         for line in journals.get(session["id"], ["no reminder journal"]):
             print(f"  {line}")
     if not sessions:
-        print("No sessions matched.")
+        print(f"No sessions matched.{skipped_session_hint(args)}")
 
 
 def command_info(connection: sqlite3.Connection, args: argparse.Namespace) -> None:
